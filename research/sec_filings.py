@@ -16,7 +16,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -34,6 +36,7 @@ START, END = "2009-12-01", "2026-11-09"
 ALL_ITEMS_FROM = "2024-05-01"     # all 8-K items only in the recent window (secondary 2)
 MAX_SENTENCES = 60
 MIN_INTERVAL = 1 / 8.0
+WORKERS = 4
 
 
 class Edgar:
@@ -42,23 +45,38 @@ class Edgar:
         ua = (os.getenv("SEC_USER_AGENT") or dotenv_values(REPO / ".env").get("SEC_USER_AGENT") or "").strip()
         if not re.search(r"\S+@\S+\.\S+", ua):
             raise SystemExit("SEC_USER_AGENT must be set to 'Name email' (SEC fair-access policy)")
-        self.s = requests.Session()
-        self.s.headers.update({"User-Agent": ua, "Accept-Encoding": "gzip, deflate"})
-        self._last = 0.0
+        self.ua = ua
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._next = 0.0  # earliest time the next request may start (shared by all threads)
         self.n = 0
+
+    @property
+    def s(self) -> requests.Session:
+        if not hasattr(self._local, "s"):
+            self._local.s = requests.Session()
+            self._local.s.headers.update({"User-Agent": self.ua, "Accept-Encoding": "gzip, deflate"})
+        return self._local.s
+
+    def _throttle(self):
+        # Global limit across threads: request starts are spaced >= MIN_INTERVAL apart
+        with self._lock:
+            now = time.time()
+            start = max(now, self._next)
+            self._next = start + MIN_INTERVAL
+            self.n += 1
+        if start > now:
+            time.sleep(start - now)
 
     def get(self, url: str) -> Optional[requests.Response]:
         for attempt in range(4):
-            wait = MIN_INTERVAL - (time.time() - self._last)
-            if wait > 0:
-                time.sleep(wait)
-            self._last = time.time()
+            self._throttle()
             r = self.s.get(url, timeout=30)
-            self.n += 1
-            if r.status_code in (429, 503):
+            if r.status_code in (429, 500, 502, 503, 504):  # rate limit or transient server error
                 pause = 60 * (attempt + 1)
-                print(f"  SEC returned {r.status_code}; pausing {pause}s", flush=True)
-                time.sleep(pause)
+                print(f"  SEC returned {r.status_code}; pausing all workers {pause}s", flush=True)
+                with self._lock:  # every worker waits, not just this one
+                    self._next = max(self._next, time.time() + pause)
                 continue
             if r.status_code == 404:
                 return None
@@ -195,17 +213,29 @@ def stage_text():
     todo = [r for r in filings.itertuples() if not (TEXT_DIR / f"{r.accession}.json").exists()]
     print(f"{len(filings) - len(todo)} done, {len(todo)} to fetch")
     t0 = time.time()
-    for k, r in enumerate(todo):
+    done_count = [0]
+    count_lock = threading.Lock()
+
+    def fetch(r):
         folder = f"https://www.sec.gov/Archives/edgar/data/{r.cik}/{r.accession.replace('-', '')}"
-        acc = r.accession
-        idx = ed.get(f"{folder}/{acc}-index.html")
+        idx = ed.get(f"{folder}/{r.accession}-index.html")
         doc = _pick_document(idx.text, r.primary_doc) if idx is not None else r.primary_doc
         resp = ed.get(f"{folder}/{doc}")
         sentences = extract_sentences(resp.text) if resp is not None else []
-        (TEXT_DIR / f"{r.accession}.json").write_text(json.dumps({"doc": doc, "sentences": sentences}))
-        if (k + 1) % 500 == 0:
-            rate = (k + 1) / (time.time() - t0)
-            print(f"  {k + 1}/{len(todo)} filings ({rate:.1f}/s, ~{(len(todo) - k - 1) / rate / 60:.0f} min left)", flush=True)
+        tmp = TEXT_DIR / f"{r.accession}.json.tmp"
+        tmp.write_text(json.dumps({"doc": doc, "sentences": sentences}))
+        tmp.replace(TEXT_DIR / f"{r.accession}.json")  # atomic: no half-written files on restart
+        with count_lock:
+            done_count[0] += 1
+            k = done_count[0]
+        if k % 500 == 0:
+            rate = k / (time.time() - t0)
+            print(f"  {k}/{len(todo)} filings ({rate:.1f}/s, ~{(len(todo) - k) / rate / 60:.0f} min left)", flush=True)
+
+    # Parallel workers hide request latency; the shared throttle still caps the total at 8/s
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for fut in [pool.submit(fetch, r) for r in todo]:
+            fut.result()
     print("done")
 
 
