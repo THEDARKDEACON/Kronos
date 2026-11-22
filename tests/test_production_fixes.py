@@ -288,3 +288,75 @@ def test_blend_mode_forces_frozen_model_inputs(monkeypatch):
     kw = gen.generate_signals.call_args.kwargs
     assert kw["sample_count"] == 10 and kw["pred_len"] == 5 and kw["lookback"] == 400
     assert gen.temperature == 1.0 and gen.top_p == 0.9
+
+
+# --- Live IC judgement -------------------------------------------------------
+
+LIVE_CFG = {
+    "column": "ensemble", "backtest_mean_ic": 0.029, "backtest_ic_std": 0.145,
+    "min_weeks": 13, "stop_shortfall_se": 2.0, "stop_nonpositive_after_weeks": 26,
+    "confirm_after_weeks": 52, "confirm_t_stat": 2.0,
+}
+
+
+def _ic_history(values, start="2027-01-04", kronos=None):
+    """One row per week on the first NYSE session, like the scheduled runs."""
+    from research.live_ic import _nyse_sessions
+    days = _nyse_sessions(pd.bdate_range(start, periods=len(values) * 5 + 20))
+    iso = days.isocalendar()
+    firsts = pd.Series(days, index=days).groupby((iso["year"] * 100 + iso["week"]).values).first()
+    dates = list(firsts.values[: len(values)])
+    assert len(dates) == len(values)
+    dates = [pd.Timestamp(d) for d in dates]
+    return pd.DataFrame({
+        "timestamp": [d.strftime("%Y-%m-%d") for d in dates],
+        "ensemble": values,
+        "kronos": kronos if kronos is not None else [0.0] * len(values),
+    })
+
+
+def test_live_ic_collecting_before_min_weeks():
+    from research.live_ic import evaluate_live_ic
+    r = evaluate_live_ic(_ic_history([0.05] * 12), LIVE_CFG)
+    assert r["status"] == "collecting" and r["n_weeks"] == 12
+
+
+def test_live_ic_stops_when_far_below_backtest():
+    from research.live_ic import evaluate_live_ic
+    r = evaluate_live_ic(_ic_history([-0.06] * 13), LIVE_CFG)  # floor ~ -0.051
+    assert r["status"] == "stop"
+
+
+def test_live_ic_noisy_but_consistent_continues():
+    from research.live_ic import evaluate_live_ic
+    r = evaluate_live_ic(_ic_history([-0.02] * 13), LIVE_CFG)  # below 0 but within 2 SE
+    assert r["status"] == "continue"
+
+
+def test_live_ic_stops_nonpositive_after_26_weeks():
+    from research.live_ic import evaluate_live_ic
+    r = evaluate_live_ic(_ic_history([0.1, -0.1] * 13), LIVE_CFG)
+    assert r["n_weeks"] == 26 and r["status"] == "stop"
+
+
+def test_live_ic_confirms_after_52_weeks():
+    from research.live_ic import evaluate_live_ic
+    rng = np.random.default_rng(0)
+    vals = list(0.06 + 0.1 * rng.standard_normal(52))
+    r = evaluate_live_ic(_ic_history(vals), LIVE_CFG)
+    assert r["status"] == "confirmed" and r["t_stat"] >= 2
+
+
+def test_live_ic_counts_one_session_per_week_from_start_date():
+    from research.live_ic import weekly_ic_series
+    df = pd.DataFrame({
+        "timestamp": ["2026-11-22",   # Sunday dry run: not a session
+                      "2026-11-23",   # Monday scheduled run
+                      "2026-11-25",   # manual mid-week run: same week, ignored
+                      "2026-11-30", "2027-01-04"],
+        "ensemble": [9.0, 0.01, 9.0, 0.02, 0.03],
+    })
+    s = weekly_ic_series(df, "ensemble")
+    assert list(s.values) == [0.01, 0.02, 0.03]
+    s2 = weekly_ic_series(df, "ensemble", start_date="2026-11-30")
+    assert list(s2.values) == [0.02, 0.03]

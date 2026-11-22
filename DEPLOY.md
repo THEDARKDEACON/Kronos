@@ -47,6 +47,14 @@ docker compose --profile full up -d       # + dashboard API on 127.0.0.1:8000
 - **Data vendor:** the blend was evaluated on yfinance (split- and dividend-adjusted).
   Use `DATA_VENDOR=yfinance` for the paper test; Polygon's `adjusted=true` is
   split-only, and `auto` picks Polygon whenever a key is present.
+- **Paper test is judged on live IC**, not Sharpe (overlays stay on and may hold
+  cash). Set `live_ic.paper_start_date` in `config/go_live.yaml` to the first
+  scheduled paper run, then check any time with
+  `python scripts/check_go_live_gates.py --gate live-ic` (exit 0 continue/confirmed,
+  1 stop, 3 collecting). Rules, fixed before any live data: from week 13 stop if mean
+  IC < backtest - 2 SE; from week 26 also stop if mean <= 0; from week 52 confirmed
+  at t >= 2. Each run logs the status and alerts on STOP. Expect 13 weeks to catch
+  only a broken signal; confirmation takes ~1.5-2 years of weekly IC.
 
 Research loop:
 

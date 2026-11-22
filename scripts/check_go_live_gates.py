@@ -47,9 +47,8 @@ def check_paper(report: dict, gates: dict) -> tuple[bool, list]:
     if report.get("n_months", 0) < g.get("min_months", 3):
         ok = False
         reasons.append("insufficient paper months")
-    if report.get("net_sharpe", 0) < g.get("min_net_sharpe", 0.5):
-        ok = False
-        reasons.append("net Sharpe below threshold")
+    # Net Sharpe is reported but not gated: the paper test is judged on live IC
+    # (see --gate live-ic) because risk overlays can keep the book in cash.
     if abs(report.get("max_drawdown", 0)) > g.get("max_drawdown", 0.10):
         ok = False
         reasons.append("max drawdown exceeds limit")
@@ -59,13 +58,28 @@ def check_paper(report: dict, gates: dict) -> tuple[bool, list]:
     return ok, reasons
 
 
+def check_live_ic(gates: dict, context: str = "production") -> dict:
+    from research.ic_tracker import load_ic_summary
+    from research.live_ic import evaluate_live_ic
+
+    return evaluate_live_ic(load_ic_summary(context=context), gates.get("live_ic", {}))
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--report", required=True, help="JSON report path")
-    parser.add_argument("--gate", choices=["research", "paper"], default="research")
+    parser.add_argument("--report", help="JSON report path (research / paper gates)")
+    parser.add_argument("--gate", choices=["research", "paper", "live-ic"], default="research")
+    parser.add_argument("--context", default="production", help="IC store context for live-ic")
     args = parser.parse_args()
-    report = json.loads(Path(args.report).read_text())
     gates = load_gates()
+    if args.gate == "live-ic":
+        # Exit: 0 continue/confirmed, 1 stop, 3 still collecting
+        result = check_live_ic(gates, args.context)
+        print(json.dumps(result, indent=2))
+        sys.exit({"stop": 1, "collecting": 3}.get(result["status"], 0))
+    if not args.report:
+        parser.error("--report is required for the research and paper gates")
+    report = json.loads(Path(args.report).read_text())
     if args.gate == "research":
         ok, reasons = check_research(report, gates)
     else:

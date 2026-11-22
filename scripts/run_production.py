@@ -163,24 +163,26 @@ def _save_equity(current: float, peak: float) -> None:
 
 
 def _check_alpha_monitor() -> None:
-    """Alert when trailing IC t-stat < 0 for ~8 weeks."""
+    """Apply the pre-registered live-IC rules (config/go_live.yaml live_ic); alert on STOP."""
     try:
+        import yaml
         from research.ic_tracker import load_ic_summary
-        from research.alpha_monitor import AlphaDecayMonitor
-        df = load_ic_summary(context="production")
-        if df is None or df.empty or "kronos" not in df.columns:
-            return
-        ics = df["kronos"].dropna().tail(8)
-        if len(ics) < 8:
-            return
-        if float(ics.mean()) < 0:
-            _send_alert(f"Alpha monitor: trailing 8-period Kronos IC mean {ics.mean():.3f} < 0")
-        monitor = AlphaDecayMonitor()
-        # Best-effort health check if API matches
-        if hasattr(monitor, "check_all_signals"):
-            pass
+        from research.live_ic import STOP, evaluate_live_ic
+
+        gates = yaml.safe_load((ROOT / "config" / "go_live.yaml").read_text()) or {}
+        result = evaluate_live_ic(load_ic_summary(context="production"), gates.get("live_ic", {}))
+        mean = result["mean_ic"]
+        logger.info(
+            "Live IC (%s): status=%s weeks=%d mean=%s t=%s",
+            result["column"], result["status"], result["n_weeks"],
+            f"{mean:+.4f}" if mean is not None else "n/a",
+            f"{result['t_stat']:.2f}" if result["t_stat"] is not None else "n/a",
+        )
+        if result["status"] == STOP:
+            _send_alert(f"Live IC gate STOP: {'; '.join(result['reasons'])}")
+            append_audit("live_ic_stop", result, actor="production")
     except Exception as exc:
-        logger.debug("Alpha monitor skipped: %s", exc)
+        logger.warning("Live IC monitor skipped: %s", exc)
 
 
 def _is_trading_day() -> bool:
