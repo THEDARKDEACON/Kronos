@@ -164,7 +164,19 @@ def evaluate_signal(
     prices: Optional[pd.DataFrame] = None,
     baseline_panels: Optional[Dict[str, pd.DataFrame]] = None,
     n_trials: int = 5,
+    periods_per_year: Optional[float] = None,
 ) -> Dict:
+    """
+    periods_per_year: rebalances per year for annualizing per-period returns.
+    Defaults to 252 / signal_horizon_days (52 for a 5-day horizon), not 252,
+    because each return covers a whole holding period.
+    """
+    if periods_per_year is None:
+        try:
+            from config.loader import load_strategy_config
+            periods_per_year = 252.0 / int(load_strategy_config().get("signal_horizon_days", 5))
+        except Exception:
+            periods_per_year = 52.0
     ics = ic_series(signal_panel, return_panel)
     summary = ic_summary(ics)
     lo, hi = bootstrap_ci(ics)
@@ -174,16 +186,20 @@ def evaluate_signal(
     if prices is not None:
         summary["ic_decay"] = {str(k): v for k, v in ic_decay(signal_panel, prices).items()}
 
-    # Pseudo strategy returns: equal-weight top quintile
+    # Pseudo strategy: equal-weight top quintile minus the equal-weight universe,
+    # so the Sharpe measures selection skill rather than market beta.
     strat_rets = []
     for d in signal_panel.index.intersection(return_panel.index):
-        s = signal_panel.loc[d].dropna()
+        r_all = return_panel.loc[d].dropna()
+        s = signal_panel.loc[d].reindex(r_all.index).dropna()
         if len(s) < 10:
             continue
         top = s.nlargest(max(5, len(s) // 5)).index
-        strat_rets.append(float(return_panel.loc[d].reindex(top).mean()))
+        strat_rets.append(float(r_all.loc[top].mean() - r_all.loc[s.index].mean()))
     strat = pd.Series(strat_rets)
-    sh = sharpe_from_returns(strat)
+    sh = sharpe_from_returns(strat, periods_per_year=periods_per_year)
+    summary["periods_per_year"] = periods_per_year
+    summary["top_quintile_excess_ann"] = float(strat.mean() * periods_per_year) if len(strat) else 0.0
     summary["strategy_sharpe"] = sh
     summary["deflated_sharpe_prob"] = deflated_sharpe(sh, len(strat), n_trials=n_trials)
 
@@ -213,11 +229,16 @@ def passes_research_gate(report: Dict, min_ic: float = 0.02, min_t: float = 2.0)
     if report.get("deflated_sharpe_prob", 0) <= 0:
         ok = False
         reasons.append("deflated Sharpe prob <= 0")
-    # Beat momentum if present
-    mom = report.get("baselines", {}).get("momentum_12_1")
-    if mom and report.get("mean", 0) <= mom.get("mean", -1):
-        ok = False
-        reasons.append("does not beat momentum_12_1 IC")
+    # config/go_live.yaml requires beating momentum and reversal. A missing
+    # baseline is a failure, not a pass.
+    for base in ("momentum_12_1", "reversal_5d"):
+        stats = report.get("baselines", {}).get(base)
+        if not stats:
+            ok = False
+            reasons.append(f"baseline {base} not evaluated")
+        elif report.get("mean", 0) <= stats.get("mean", -1):
+            ok = False
+            reasons.append(f"does not beat {base} IC ({stats.get('mean'):.4f})")
     return ok, reasons
 
 
@@ -255,12 +276,20 @@ def main():
     parser.add_argument("--signal-panel", required=True, help="Parquet: date x ticker signal scores")
     parser.add_argument("--return-panel", required=True, help="Parquet: date x ticker forward returns")
     parser.add_argument("--name", default="candidate")
+    parser.add_argument(
+        "--baseline-panel", action="append", default=[], metavar="NAME=PATH",
+        help="Baseline signal panel (repeatable), e.g. momentum_12_1=mom.parquet",
+    )
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
 
     signal_panel = pd.read_parquet(args.signal_panel)
     return_panel = pd.read_parquet(args.return_panel)
-    report = evaluate_signal(args.name, signal_panel, return_panel)
+    baselines = {}
+    for spec in args.baseline_panel:
+        name, _, path = spec.partition("=")
+        baselines[name] = pd.read_parquet(path)
+    report = evaluate_signal(args.name, signal_panel, return_panel, baseline_panels=baselines)
     ok, reasons = passes_research_gate(report)
     report["research_gate_pass"] = ok
     report["research_gate_reasons"] = reasons

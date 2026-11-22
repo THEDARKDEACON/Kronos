@@ -70,8 +70,7 @@ def build_kronos_day(
     universe_limit: Optional[int],
     model_size: str,
 ) -> Optional[pd.DataFrame]:
-    from data.ingestion import get_universe, get_fundamentals, get_historical_ohlcv
-    from strategy.fundamental import get_safe_universe
+    from data.ingestion import get_universe, get_historical_ohlcv
     from strategy.kronos_alpha import get_kronos_generator
     from config.loader import load_strategy_config
 
@@ -84,10 +83,16 @@ def build_kronos_day(
         logger.warning("No PIT universe for %s — skip", as_of_date)
         return None
 
-    fundamentals = get_fundamentals(universe, as_of_date=as_of_date)
-    tickers = fundamentals.index.tolist() if not fundamentals.empty else universe["Ticker"].tolist()
-    if universe_limit:
-        tickers = tickers[:universe_limit]
+    # Full PIT membership. No fundamentals screen: yfinance fundamentals are
+    # today's values, so screening historical dates on them is look-ahead.
+    tickers = sorted({t.replace(".", "-") for t in universe["Ticker"]})
+    if universe_limit and universe_limit < len(tickers):
+        # Seeded random sample, not the first N (snapshots are alphabetical, so
+        # head(N) would be all A-names).
+        seed = int(hashlib.sha256(as_of_date.encode()).hexdigest()[:8], 16)
+        tickers = sorted(
+            pd.Series(tickers).sample(n=universe_limit, random_state=seed % (2**32)).tolist()
+        )
 
     ohlcv = get_historical_ohlcv(tickers, as_of_date=as_of_date, lookback_days=lookback)
     # PIT cut
@@ -163,7 +168,8 @@ def main():
     parser.add_argument("--end", default=None)
     parser.add_argument("--freq", choices=["monthly", "weekly"], default="monthly")
     parser.add_argument("--signals", default="kronos,macro", help="Comma list: kronos,macro,finbert")
-    parser.add_argument("--universe", type=int, default=50)
+    parser.add_argument("--universe", type=int, default=None,
+                        help="Random sample size per date (default: full PIT universe)")
     parser.add_argument("--model-size", default=None)
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
