@@ -35,14 +35,21 @@ ALL_ITEMS_FROM = "2024-06-03"
 
 # --- scoring -------------------------------------------------------------------
 
-def stage_score(batch_size: int = 64):
+def stage_score(chunk_filings: int = 4000, token_budget: int = 24000):
+    """
+    Tone per filing = mean over sentences of P(positive) - P(negative).
+
+    Sentences from many filings are pooled, sorted by token length and batched
+    by a token budget (little padding), with fp16 autocast on GPU. Results are
+    checkpointed every chunk, so the stage is resumable.
+    """
     import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
     tone_path = OUT / "tone_v2.parquet"
     done = set(pd.read_parquet(tone_path)["accession"]) if tone_path.exists() else set()
     files = [f for f in sorted(TEXT_DIR.glob("*.json")) if f.stem not in done]
-    print(f"{len(done)} scored, {len(files)} to score")
+    print(f"{len(done)} scored, {len(files)} to score", flush=True)
     if not files:
         return
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -51,24 +58,44 @@ def stage_score(batch_size: int = 64):
     labels = {v.lower(): k for k, v in model.config.id2label.items()}
     i_pos, i_neg = labels["positive"], labels["negative"]
 
-    rows, t0 = [], pd.Timestamp.now()
-    for k, f in enumerate(files):
-        sents = json.loads(f.read_text())["sentences"]
+    t0 = pd.Timestamp.now()
+    for c in range(0, len(files), chunk_filings):
+        chunk = files[c:c + chunk_filings]
+        owners, sents = [], []
+        for j, f in enumerate(chunk):
+            for s_ in json.loads(f.read_text())["sentences"]:
+                owners.append(j)
+                sents.append(s_)
+        scores = np.full(len(sents), np.nan)
         if sents:
-            scores = []
-            for b in range(0, len(sents), batch_size):
-                enc = tok(sents[b:b + batch_size], padding=True, truncation=True, max_length=128,
-                          return_tensors="pt").to(device)
-                with torch.no_grad():
-                    p = torch.softmax(model(**enc).logits, dim=-1)
-                scores.extend((p[:, i_pos] - p[:, i_neg]).tolist())
-            rows.append({"accession": f.stem, "tone": float(np.mean(scores)), "n_sent": len(scores)})
-        else:
-            rows.append({"accession": f.stem, "tone": np.nan, "n_sent": 0})
-        if (k + 1) % 2000 == 0 or k + 1 == len(files):
-            _append(tone_path, rows)
-            rows = []
-            print(f"  scored {k + 1}/{len(files)} ({(pd.Timestamp.now() - t0).seconds}s)", flush=True)
+            ids = tok(sents, truncation=True, max_length=128)["input_ids"]
+            order = np.argsort([len(x) for x in ids])
+            b = 0
+            while b < len(order):
+                # grow the batch while padded size stays within the token budget
+                e = b
+                while e < len(order) and (e - b + 1) * len(ids[order[e]]) <= token_budget:
+                    e += 1
+                e = max(e, b + 1)
+                idx = order[b:e]
+                batch = tok.pad({"input_ids": [ids[k] for k in idx]}, return_tensors="pt").to(device)
+                with torch.no_grad(), torch.autocast(device_type=device, dtype=torch.float16, enabled=device == "cuda"):
+                    p = torch.softmax(model(**batch).logits.float(), dim=-1)
+                scores[idx] = (p[:, i_pos] - p[:, i_neg]).cpu().numpy()
+                b = e
+        df = pd.DataFrame({"j": owners, "score": scores})
+        agg = df.groupby("j")["score"].agg(["mean", "count"])
+        rows = []
+        for j, f in enumerate(chunk):
+            if j in agg.index:
+                rows.append({"accession": f.stem, "tone": float(agg.loc[j, "mean"]), "n_sent": int(agg.loc[j, "count"])})
+            else:
+                rows.append({"accession": f.stem, "tone": np.nan, "n_sent": 0})
+        _append(tone_path, rows)
+        elapsed = (pd.Timestamp.now() - t0).total_seconds()
+        n = c + len(chunk)
+        print(f"  scored {n}/{len(files)} ({len(sents)} sentences in chunk; {elapsed:.0f}s, "
+              f"~{elapsed / n * (len(files) - n) / 60:.0f} min left)", flush=True)
 
 
 def _append(path: Path, rows: List[Dict]):
