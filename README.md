@@ -259,7 +259,7 @@ webui/                    ← separate Kronos forecast demo (Flask, port 7070)
 ### Quick Start (Pipeline)
 
 ```bash
-cp .env.example .env          # set KRONOS_MODE, Alpaca keys, MODEL_SIZE
+cp -n .env.example .env       # -n keeps an existing .env; set KRONOS_MODE, Alpaca keys, MODEL_SIZE
 pip install -r requirements.txt
 
 python3 scripts/preflight.py  # fast checks, no model load

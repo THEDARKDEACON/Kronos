@@ -5,7 +5,7 @@
 ```bash
 # 1. Clone and setup
 cd /home/gareth-joel/Downloads/Kronos
-cp .env.example .env
+cp -n .env.example .env   # -n: never overwrite an existing .env
 # Edit .env — set KRONOS_MODE=dry|paper, LONG_ONLY=true, REBALANCE_TIME=15:45
 
 # 2. Python env + state dir
