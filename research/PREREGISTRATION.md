@@ -82,6 +82,55 @@ Metric: mean weekly IC of the combined score on weeks 53–128; paired t-test
 of each controller vs static. With weekly IC std ≈ 0.15, only differences
 above ≈ 0.035 are detectable; smaller gains will read as "no difference".
 
+## Stage 3: FinBERT on SEC 8-K text (pre-registered 2026-11-22, before any filing was downloaded)
+
+### Text and score
+
+- Source: SEC EDGAR 8-K filings of PIT S&P 500 members (CIK via SEC
+  `company_tickers.json`; names without a current CIK are missing, like the
+  price survivorship gap).
+- Document: the EX-99.x press-release exhibit if present, else the primary
+  document. HTML stripped; split into sentences; keep sentences with >= 6
+  alphabetic words and >= 50% alphabetic characters; drop sentences containing
+  "forward-looking"; score the first 60 kept sentences.
+- Model: ProsusAI/finbert. Sentence score = P(positive) − P(negative);
+  document tone = mean over scored sentences.
+- Timing: a filing belongs to signal date t if accepted in (t − 7 days, t] by
+  16:00 ET on t (later acceptances roll to the next week). The forward return
+  starts at the close on t, so the tone is known before the return window.
+- Weekly cross-section: tone of the most recent qualifying filing per name;
+  weeks with fewer than 20 names are skipped.
+
+### Primary hypotheses (one-sided, α = 0.05, Newey-West SE with 4 lags)
+
+- **H3 (2010-01-04..2026-11-09).** Earnings-release tone predicts the next
+  5-day return: for names with an Item 2.02 8-K in the 7-day window, mean
+  weekly rank IC of tone vs forward return > 0.
+- **H4 (2024-06-03..2026-11-09).** Tone adds information beyond the existing
+  factors: within the same names, rank tone residualized on the ranks of
+  Kronos Score, 12-1 momentum and 5-day reversal (OLS each week); mean weekly
+  rank IC of the residual > 0.
+
+### Secondary (exploratory; Holm-adjusted within this family, all reported)
+
+1. H3 with a 30-day window.
+2. H3 using all 8-K items (not only 2.02), 2024-06..2026-11 only.
+3. H4-long: residual on momentum and reversal only, 2010-01..2026-11.
+4. Filter mode as in production (`sentiment_filter_z: -1.5`), 2024+: among
+   the static blend's top quintile, forward return of names with tone z < −1.5
+   (z within the week's covered names) minus the rest of the top quintile;
+   mean < 0 expected.
+5. Tone IC vs VIX (macro conditioning), full sample.
+
+### Decision rule
+
+- Add FinBERT to the blend for paper trading only if H3 and H4 both hold;
+  the weight would then be fixed in a new pre-registration before use.
+- If H3 holds but H4 does not: tone is real but redundant with the existing
+  factors; keep the frozen blend.
+- If H3 fails: FinBERT on filings does not predict returns here; keep the
+  frozen blend and leave FinBERT as a live-collection experiment (NewsAPI).
+
 ## Test log
 
 Every test run on this data, including before this document:
