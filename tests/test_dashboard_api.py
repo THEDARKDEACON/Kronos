@@ -49,7 +49,21 @@ def test_live_websocket(client, monkeypatch):
         ws.close()
 
 
-def test_halt_requires_key_when_configured(client, monkeypatch):
+@pytest.fixture
+def isolated_halt(tmp_path, monkeypatch):
+    """Keep control tests away from the real halt state and audit log."""
+    monkeypatch.setattr("dashboard.state.HALT_STATE_PATH", tmp_path / "halt_state.json")
+    monkeypatch.setattr("dashboard.state.AUDIT_DIR", tmp_path / "audit")
+
+
+def test_controls_refused_without_configured_key(client, monkeypatch, isolated_halt):
+    monkeypatch.delenv("DASHBOARD_API_KEY", raising=False)
+    for path in ("/api/v1/controls/halt", "/api/v1/controls/resume"):
+        r = client.post(path, json={"reason": "test"}, headers={"X-Dashboard-Key": ""})
+        assert r.status_code == 503
+
+
+def test_halt_requires_key_when_configured(client, monkeypatch, isolated_halt):
     monkeypatch.setenv("DASHBOARD_API_KEY", "secret")
     r = client.post("/api/v1/controls/halt", json={"reason": "test"})
     assert r.status_code == 401

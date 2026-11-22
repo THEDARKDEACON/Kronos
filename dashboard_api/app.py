@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from pathlib import Path
@@ -24,8 +25,10 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("DASHBOARD_CORS_ORIGINS", "*").split(","),
-    allow_credentials=True,
+    allow_origins=os.getenv(
+        "DASHBOARD_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+    ).split(","),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -34,8 +37,11 @@ app.add_middleware(
 def _require_control_key(x_dashboard_key: Optional[str] = Header(None)) -> None:
     expected = os.getenv("DASHBOARD_API_KEY")
     if not expected:
-        return
-    if x_dashboard_key != expected:
+        # Fail closed: halt/resume must never be open to anyone who can reach the port.
+        raise HTTPException(
+            status_code=503, detail="Controls disabled: set DASHBOARD_API_KEY to enable"
+        )
+    if not x_dashboard_key or not hmac.compare_digest(x_dashboard_key, expected):
         raise HTTPException(status_code=401, detail="Invalid dashboard API key")
 
 
