@@ -76,13 +76,18 @@ def check_pre_trade(
     current_weights = current_weights or {}
     all_syms = set(target_weights) | set(current_weights)
     turnover = sum(abs(target_weights.get(s, 0.0) - current_weights.get(s, 0.0)) for s in all_syms)
-    if turnover > limits.max_daily_turnover + 1e-6:
-        reasons.append(f"Turnover {turnover:.2%} > max {limits.max_daily_turnover:.2%}")
+    # Only exposure-adding turnover is limited; reductions are always allowed so
+    # the gate can never block de-risking. Use limit_turnover() to stay inside it.
+    _, adding = _split_turnover(target_weights, current_weights)
+    if adding > limits.max_daily_turnover + 1e-6:
+        reasons.append(
+            f"Exposure-adding turnover {adding:.2%} > max {limits.max_daily_turnover:.2%}"
+        )
 
     if equity > 0 and buying_power < limits.min_buying_power:
         reasons.append(f"Buying power {buying_power:.0f} < min {limits.min_buying_power:.0f}")
 
-    if prices and equity > 0:
+    if equity > 0:
         for sym, w in target_weights.items():
             delta = w - current_weights.get(sym, 0.0)
             notional = abs(delta) * equity
@@ -95,6 +100,53 @@ def check_pre_trade(
     else:
         logger.info("Pre-trade gate OK (turnover=%.2f%%)", turnover * 100)
     return PreTradeResult(ok=ok, reasons=reasons)
+
+
+def _split_turnover(
+    target: Dict[str, float], current: Dict[str, float]
+) -> Tuple[float, float]:
+    """Return (reducing, adding) turnover. A sign flip closes |c| and opens |t|."""
+    reducing = adding = 0.0
+    for s in set(target) | set(current):
+        t, c = target.get(s, 0.0), current.get(s, 0.0)
+        if t * c < 0:
+            reducing += abs(c)
+            adding += abs(t)
+        elif abs(t) <= abs(c):
+            reducing += abs(c) - abs(t)
+        else:
+            adding += abs(t) - abs(c)
+    return reducing, adding
+
+
+def limit_turnover(
+    target: Dict[str, float],
+    current: Dict[str, float],
+    max_adding_turnover: float,
+) -> Tuple[Dict[str, float], float]:
+    """
+    Move from current toward target within the exposure-adding turnover limit.
+
+    Reductions (trims, exits, the closing leg of a flip) are executed in full.
+    Increases are scaled by one common fraction so their total fits the limit;
+    the rest happens on later rebalances. Returns (weights, fraction_of_adds).
+    """
+    _, adding = _split_turnover(target, current)
+    if adding <= max_adding_turnover + 1e-9:
+        return dict(target), 1.0
+    frac = max(0.0, max_adding_turnover) / adding
+    out: Dict[str, float] = {}
+    for s in set(target) | set(current):
+        t, c = target.get(s, 0.0), current.get(s, 0.0)
+        if t * c < 0:
+            w = frac * t
+        elif abs(t) <= abs(c):
+            w = t
+        else:
+            w = c + frac * (t - c)
+        if abs(w) > 1e-9:
+            out[s] = w
+    return out, frac
 
 
 def drawdown_gross_multiplier(

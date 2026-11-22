@@ -31,8 +31,8 @@ try:
     ensure_state_dirs()
     CACHE_DIR = _CACHE
 except Exception:
-    CACHE_DIR = ROOT / "data" / "cache"
     STATE_DIR = ROOT / "state"
+    CACHE_DIR = STATE_DIR / "cache"
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 LOG_DIR = ROOT / "logs"
@@ -67,13 +67,42 @@ from risk.pre_trade import (
     check_pre_trade,
     drawdown_gross_multiplier,
     kill_switch_active,
+    limit_turnover,
 )
 
 LATEST_POSITIONS = CACHE_DIR / "latest_positions.parquet"
 EQUITY_HISTORY = CACHE_DIR / "equity_history.json"
 
 
-def _load_prev_weights() -> dict | None:
+def _broker_weights(broker) -> dict:
+    """Current weights from the broker's actual positions."""
+    account = broker.get_account_info()
+    equity = float(account.get("equity", 0) or 0)
+    if equity <= 0:
+        return {}
+    return {
+        sym: (pos.quantity * pos.current_price) / equity
+        for sym, pos in broker.get_positions().items()
+        if pos.current_price
+    }
+
+
+def _load_prev_weights(mode: str = "dry") -> dict | None:
+    """
+    Previous weights for the optimizer's turnover penalty.
+
+    paper/live: the broker's actual holdings, so a blocked or partial rebalance
+    never leaves the optimizer anchored to a book it does not hold.
+    dry: the last saved target (a simulated fill).
+    """
+    if mode in ("paper", "live"):
+        try:
+            broker = create_broker("alpaca", paper=(mode != "live"))
+            if broker.connect():
+                return _broker_weights(broker) or None
+            logger.warning("Broker connect failed; falling back to saved positions")
+        except Exception as exc:
+            logger.warning("Could not read broker positions (%s); using saved positions", exc)
     if not LATEST_POSITIONS.exists():
         return None
     try:
@@ -165,6 +194,45 @@ def _is_trading_day() -> bool:
     except Exception as exc:
         logger.warning("Calendar check failed (%s) — assuming trading day", exc)
         return True
+
+
+def _is_rebalance_day(freq: str, today=None) -> bool:
+    """
+    True on the first NYSE trading day of the period (daily/weekly/monthly).
+
+    Weekly and monthly schedules move forward past holidays and weekends instead
+    of skipping the period (e.g. Memorial Day Monday -> Tuesday; Jan 1 -> Jan 2).
+    """
+    import pandas as pd
+    import pandas_market_calendars as mcal
+
+    today = pd.Timestamp(today or pd.Timestamp.now(tz="America/New_York").date())
+    if freq == "monthly":
+        start = today.replace(day=1)
+    elif freq == "weekly":
+        start = today - pd.Timedelta(days=today.weekday())
+    else:
+        start = today
+    sessions = mcal.get_calendar("NYSE").schedule(start_date=start, end_date=today)
+    if sessions.empty:
+        return False
+    return pd.Timestamp(sessions.index[0]).date() == today.date()
+
+
+def _scheduled_run(freq: str) -> None:
+    try:
+        if not _is_rebalance_day(freq):
+            logger.info("Not the first trading day of this %s period — skipping", freq)
+            return
+    except Exception as exc:
+        logger.warning("Rebalance-day check failed (%s) — skipping run", exc)
+        _send_alert(f"Rebalance-day check failed, run skipped: {exc}")
+        return
+    try:
+        run_once()
+    except Exception:
+        # Already logged and alerted in run_once; keep the scheduler alive.
+        pass
 
 
 def _save_state(result, execution_report=None, *, run_id: str) -> None:
@@ -261,29 +329,41 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
         peak = max(peak, equity)
         mult, need_reset = drawdown_gross_multiplier(equity, peak if peak > 0 else equity)
         _save_equity(equity, peak)
-        if need_reset and mult <= 0:
-            _send_alert(f"Drawdown ladder: flat book, manual reset required (equity={equity:.0f} peak={peak:.0f})")
-            if tracker:
-                tracker.skip_step("execution", "drawdown ladder flat")
-            return None
-        if mult < 1.0:
+        if mult <= 0:
+            # Flatten (sells only). Stays flat on later runs until the peak in
+            # equity_history.json is reset by hand.
+            _send_alert(
+                f"Drawdown ladder: flattening book, manual reset required "
+                f"(equity={equity:.0f} peak={peak:.0f}; reset peak in {EQUITY_HISTORY})"
+            )
+            append_audit("drawdown_flatten", {"equity": equity, "peak": peak}, actor="production")
+            result.portfolio = result.portfolio.iloc[0:0].copy()
+        elif mult < 1.0:
             logger.warning("Drawdown ladder: scaling targets by %.2f", mult)
             result.portfolio = result.portfolio.copy()
             result.portfolio["Weight"] = result.portfolio["Weight"] * mult
 
     target_weights = portfolio_to_weights(result.portfolio)
-    current_positions = broker.get_positions()
-    current_weights = {}
-    for symbol, pos in current_positions.items():
-        if equity > 0 and pos.current_price:
-            current_weights[symbol] = (pos.quantity * pos.current_price) / equity
+    current_weights = _broker_weights(broker)
+    limits = PreTradeLimits(require_market_open=_env_bool("REQUIRE_MARKET_OPEN", True))
+
+    # Reductions go through in full; exposure-adding trades are scaled to fit the
+    # turnover limit, so a build from cash spreads over several rebalances.
+    target_weights, add_frac = limit_turnover(
+        target_weights, current_weights, limits.max_daily_turnover
+    )
+    if add_frac < 1.0:
+        logger.warning(
+            "Turnover limit: executing %.0f%% of exposure-adding trades this run", add_frac * 100
+        )
+        append_audit("turnover_limited", {"add_fraction": add_frac}, actor="production")
 
     gate = check_pre_trade(
         target_weights,
         current_weights=current_weights,
         equity=equity,
         buying_power=buying_power,
-        limits=PreTradeLimits(require_market_open=_env_bool("REQUIRE_MARKET_OPEN", True)),
+        limits=limits,
     )
     if not gate.ok:
         _send_alert(f"Pre-trade gate blocked: {gate.reasons}")
@@ -293,6 +373,7 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
 
     engine = ExecutionEngine(broker)
     report = engine.rebalance_portfolio(target_weights)
+    report["turnover_add_fraction"] = add_frac
     if not report.get("success"):
         _send_alert(f"Execution failed: {report.get('error', report)}")
         if tracker:
@@ -317,7 +398,7 @@ def run_once() -> None:
     long_only = _env_bool("LONG_ONLY", default=True)
     universe_limit = os.getenv("UNIVERSE_LIMIT")
     universe_limit = int(universe_limit) if universe_limit else None
-    prev_weights = _load_prev_weights()
+    prev_weights = _load_prev_weights(mode)
     run_id = build_run_id()
 
     set_ic_context("production")
@@ -396,30 +477,44 @@ def main() -> None:
         tz_name = "America/New_York"
 
     try:
+        from config.loader import load_strategy_config
+        cfg = load_strategy_config()
+        mode = os.getenv("SIGNAL_MODE", cfg.get("signal", {}).get("mode", "kronos")).lower()
+        if mode == "kronos_momentum_blend":
+            from signals.blend import FROZEN_SPEC
+            if freq != FROZEN_SPEC["rebalance_frequency"]:
+                logger.warning(
+                    "Frozen blend spec: ignoring rebalance frequency %r, using %r (as evaluated)",
+                    freq, FROZEN_SPEC["rebalance_frequency"],
+                )
+                freq = FROZEN_SPEC["rebalance_frequency"]
+    except Exception as exc:
+        logger.warning("Could not check frozen blend schedule: %s", exc)
+
+    try:
         from apscheduler.schedulers.blocking import BlockingScheduler
         from apscheduler.triggers.cron import CronTrigger
-        import pytz
-        try:
-            tz = pytz.timezone(tz_name)
-        except Exception:
-            from zoneinfo import ZoneInfo
-            tz = ZoneInfo(tz_name)
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(tz_name)
 
         scheduler = BlockingScheduler(timezone=tz)
         hour, minute = run_time.split(":")[:2]
         hour, minute = int(hour), int(minute)
 
-        if freq == "daily":
-            trigger = CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute, timezone=tz)
-        elif freq == "monthly":
-            trigger = CronTrigger(day=1, hour=hour, minute=minute, timezone=tz)
-        else:
-            # weekly Monday
-            trigger = CronTrigger(day_of_week="mon", hour=hour, minute=minute, timezone=tz)
-
-        scheduler.add_job(run_once, trigger, id="kronos_rebalance", replace_existing=True)
+        if freq not in ("daily", "weekly", "monthly"):
+            freq = "weekly"
+        # Fire every weekday; _scheduled_run trades only on the first NYSE
+        # session of the period, so holidays shift the run instead of skipping it.
+        trigger = CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute, timezone=tz)
+        scheduler.add_job(
+            _scheduled_run, trigger, args=[freq], id="kronos_rebalance", replace_existing=True
+        )
         logger.info("APScheduler started: %s at %s %s", freq, run_time, tz_name)
-        run_once()
+        # No implicit run at startup: a container restart must not trade off-schedule.
+        if _env_bool("RUN_ON_START", False):
+            logger.warning("RUN_ON_START set — running once now")
+            _scheduled_run("daily")
         scheduler.start()
     except ImportError:
         # Fallback to schedule library (host local time — warn)
@@ -428,13 +523,8 @@ def main() -> None:
             "APScheduler unavailable — using schedule lib (host local time, not America/New_York). "
             "Install APScheduler + tzdata."
         )
-        if freq == "daily":
-            schedule.every().day.at(run_time).do(run_once)
-        elif freq == "monthly":
-            schedule.every(4).weeks.do(run_once)
-        else:
-            schedule.every().monday.at(run_time).do(run_once)
-        run_once()
+        for day in ("monday", "tuesday", "wednesday", "thursday", "friday"):
+            getattr(schedule.every(), day).at(run_time).do(_scheduled_run, freq)
         while True:
             schedule.run_pending()
             time.sleep(60)
