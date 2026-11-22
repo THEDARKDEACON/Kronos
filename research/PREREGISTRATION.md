@@ -148,5 +148,13 @@ Every test run on this data, including before this document:
 | | **Decision** | Stop macro-controller line; keep static blend; next: FinBERT (stage 3) |
 
 Results: `state/experiments/macro_control/report.md` (`python -m research.macro_control test`).
+
+| 2026-11-23 | H3: 8-K earnings-release tone IC (322 wk with ≥ 20 names, 2010–2026) | −0.011, t −1.24, p 0.89 — not supported; 95% upper bound +0.004 |
+| 2026-11-23 | H4: tone residual on Kronos, momentum, reversal (46 wk, 2024–2026) | −0.033, t −1.45, p 0.93 — not supported |
+| 2026-11-23 | FinBERT secondary family (5 tests) | none significant after Holm; filter-mode gap +0.006 (flagged names did *better*, 22 wk) |
+| | **Decision** | H3 fails: keep the frozen blend; FinBERT stays a live NewsAPI collection experiment |
+
+FinBERT results: `state/experiments/finbert/report.md` (`python -m research.finbert_study test`);
+52,819 8-K filings (39,890 earnings releases), 99% scored from the EX-99 press release.
 Survivorship: 570 of 768 long-window tickers have yfinance history (341 names/week in 2010
 rising to 482 in 2024).
