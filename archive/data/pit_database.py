@@ -217,36 +217,52 @@ class PITFundamentalsDB:
             # Get available periods
             periods = financials.columns
             
-            for i, period in enumerate(periods):
-                # Estimate announcement date
-                # Most companies report 30-45 days after quarter end
+            for period in periods:
                 fiscal_end = pd.to_datetime(period)
                 announcement_date = fiscal_end + timedelta(days=40)
-                
-                    # Get EPS
+
+                try:
                     eps = None
                     try:
-                        eps = financials.loc['Basic EPS', period]
-                    except:
+                        eps = financials.loc["Basic EPS", period]
+                    except (KeyError, TypeError):
                         pass
-                    
-                    # M-12 Fix: Do not use tk.info.get('trailingPE') as it leaks
-                    # today's P/E into the database. Calculate the true historical
-                    # P/E using the price at the time of announcement.
+
+                    revenue = None
+                    try:
+                        revenue = financials.loc["Total Revenue", period]
+                    except (KeyError, TypeError):
+                        pass
+
+                    debt = None
+                    try:
+                        total_debt = (
+                            balance_sheet.loc["Total Debt", period]
+                            if "Total Debt" in balance_sheet.index
+                            else 0
+                        )
+                        equity = (
+                            balance_sheet.loc["Stockholders Equity", period]
+                            if "Stockholders Equity" in balance_sheet.index
+                            else None
+                        )
+                        if equity and equity > 0:
+                            debt = (total_debt / equity) * 100
+                    except (KeyError, TypeError):
+                        pass
+
                     pe_ratio = None
                     if eps and eps > 0:
                         try:
-                            # Fetch price around announcement date
                             hist = tk.history(
                                 start=announcement_date,
-                                end=announcement_date + timedelta(days=5)
+                                end=announcement_date + timedelta(days=5),
                             )
                             if not hist.empty:
-                                # Approximate annualized EPS for P/E
-                                pe_ratio = hist.iloc[0]['Close'] / (eps * 4)
+                                pe_ratio = hist.iloc[0]["Close"] / (eps * 4)
                         except Exception:
                             pass
-                    
+
                     snapshot = FundamentalSnapshot(
                         ticker=ticker,
                         as_of_date=announcement_date,
@@ -256,11 +272,10 @@ class PITFundamentalsDB:
                         debt_to_equity=debt,
                         eps=eps,
                         revenue=revenue,
-                        sector=tk.info.get('sector', 'Unknown')
+                        sector=tk.info.get("sector", "Unknown"),
                     )
-                    
                     snapshots.append(snapshot)
-                    
+
                 except Exception as e:
                     warnings.warn(f"Failed to extract data for {ticker} {period}: {e}")
                     continue
@@ -392,9 +407,10 @@ def get_pit_fundamentals(tickers: List[str],
     df = db.get_universe_fundamentals_asof(tickers, as_of_date)
     
     if df.empty and use_simulated:
-        # Fallback to simulated PIT
         from data.ingestion import get_fundamentals
-        current = get_fundamentals(tickers)
+
+        universe_df = pd.DataFrame({"Ticker": tickers, "Sector": "Unknown"})
+        current = get_fundamentals(universe_df, as_of_date=as_of_date.strftime("%Y-%m-%d"))
         df = db.simulate_pit_fundamentals(current, as_of_date)
     
     return df
