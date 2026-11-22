@@ -461,8 +461,7 @@ class DependencyAwareLayer(nn.Module):
             sibling_embed: s1 token embedding used as query [batch, q_len, d_model]
 
         Returns:
-            Enriched sibling embedding [batch, q_len, d_model]
-            (C-4 fix: residual applied to sibling_embed, not hidden_states)
+            Context enriched with s1 information [batch, seq_len, d_model]
         """
         attn_out = self.cross_attn(
             query=sibling_embed,
@@ -470,10 +469,11 @@ class DependencyAwareLayer(nn.Module):
             value=hidden_states,
             key_padding_mask=key_padding_mask
         )
-        # attn_out shape matches sibling_embed (the query), not hidden_states.
-        # Previous code incorrectly wrote hidden_states + attn_out which broadcast
-        # the single-position result across all T positions.
-        return self.norm(sibling_embed + attn_out)
+        # The residual is on hidden_states, as in the pretrained NeoQuasar
+        # checkpoints. In decode_s2 both inputs are [B, T, d], so there is no
+        # broadcasting. Changing this to sibling_embed + attn_out roughly doubles
+        # forecast MSE (see tests/test_kronos_regression.py).
+        return self.norm(hidden_states + attn_out)
 
 
 class TransformerBlock(nn.Module):
