@@ -1,18 +1,45 @@
 # Kronos Quant Pipeline - Deployment Guide
 
-## Quick Start
+## Quick Start (remediated stack)
 
 ```bash
 # 1. Clone and setup
 cd /home/gareth-joel/Downloads/Kronos
 cp .env.example .env
-# Edit .env with your API keys
+# Edit .env — set KRONOS_MODE=dry|paper, LONG_ONLY=true, REBALANCE_TIME=15:45
 
-# 2. Local deployment (Docker)
+# 2. Python env + state dir
+bash scripts/setup_venv.sh
+source .venv/bin/activate
+
+# 3. Validate env
+python scripts/validate_env.py
+
+# 4. Dry run once (no orders)
+KRONOS_MODE=dry python scripts/run_production.py --once
+
+# 5. Dashboard API + React UI
+python scripts/run_dashboard_api.py   # :8000
+python scripts/run_dashboard_ui.py    # Vite :5173
+
+# 6. Docker (TZ=America/New_York, state volume)
+docker compose up -d
+# Mount KRONOS_STATE_DIR=/app/state
+```
+
+Research loop:
+
+```bash
+python scripts/build_signal_panel.py --start 2024-07-01 --universe 50 --signals kronos,macro
+python -m research.evaluate --signal-panel ... --return-panel ... --name kronos
+# Gates: config/go_live.yaml
+```
+
+## Legacy Quick Start (monitoring stack)
+
+```bash
 docker-compose up -d
-
-# 3. Verify deployment
-curl http://localhost:8501  # Dashboard
+curl http://localhost:8501  # Streamlit archived — prefer dashboard-ui
 curl http://localhost:9090  # Prometheus
 curl http://localhost:3000  # Grafana (admin/admin)
 ```

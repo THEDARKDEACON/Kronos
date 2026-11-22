@@ -89,6 +89,10 @@ secrets.json
 cache/
 data/cache/
 data/pit_cache/
+data/audit/
+
+# Runtime state (IC, signal panel, caches, runs) — outside source tree
+state/
 
 # Execution state recovery
 data/cache/recovery_state.json
@@ -107,6 +111,8 @@ research/pending_predictions.parquet
 
 # Web UI / dashboard local state
 .streamlit/
+dashboard-ui/node_modules/
+dashboard-ui/dist/
 webui/static/uploads/
 webui/instance/
 
@@ -125,3 +131,4 @@ artifacts/
 
 # Docker local overrides
 docker-compose.override.yml
+*.tsbuildinfo

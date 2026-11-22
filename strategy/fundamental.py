@@ -48,8 +48,12 @@ def get_safe_universe(fundamentals_df: pd.DataFrame, drop_bottom_pct: float = 0.
         safe_count = max(1, cutoff_rank)
         return sorted_group.head(safe_count)
         
-    safe_df = df.groupby('Sector', group_keys=False).apply(filter_safe)
-    
+    try:
+        safe_df = df.groupby('Sector', group_keys=False).apply(filter_safe, include_groups=False)
+    except TypeError:
+        # pandas < 2.2
+        safe_df = df.groupby('Sector', group_keys=False).apply(filter_safe)
+
     return safe_df.index.tolist()
 
 if __name__ == "__main__":

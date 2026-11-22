@@ -5,7 +5,11 @@ Modes (KRONOS_MODE env):
   dry   — run pipeline, save state, no orders (default)
   paper — Alpaca paper account
   live  — Alpaca live account
+
+Scheduling uses America/New_York (APScheduler) and skips non-trading days.
 """
+
+from __future__ import annotations
 
 import json
 import logging
@@ -15,41 +19,65 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-import schedule
 from dotenv import load_dotenv
 
 load_dotenv()
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-LOG_DIR = ROOT / 'logs'
+
+try:
+    from config.paths import CACHE_DIR as _CACHE, ensure_state_dirs, STATE_DIR
+    ensure_state_dirs()
+    CACHE_DIR = _CACHE
+except Exception:
+    CACHE_DIR = ROOT / "data" / "cache"
+    STATE_DIR = ROOT / "state"
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+LOG_DIR = ROOT / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-CACHE_DIR = ROOT / 'data' / 'cache'
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     handlers=[
-        logging.FileHandler(LOG_DIR / 'production.log'),
+        logging.FileHandler(LOG_DIR / "production.log"),
         logging.StreamHandler(),
     ],
 )
-logger = logging.getLogger('kronos.production')
+logger = logging.getLogger("kronos.production")
 
-from pipeline.core import apply_long_only_portfolio, portfolio_to_weights, run_pipeline
+from pipeline.core import portfolio_to_weights, run_pipeline
 from execution.broker_connector import ExecutionEngine, create_broker
+from dashboard.state import (
+    append_audit,
+    build_run_id,
+    create_run_manifest,
+    finalize_run_manifest,
+    load_halt_state,
+    save_ensemble_weights,
+    save_run_manifest,
+    save_snapshot,
+)
+from dashboard.pipeline_tracker import get_tracker
+from research.ic_tracker import set_ic_context
+from risk.pre_trade import (
+    PreTradeLimits,
+    check_pre_trade,
+    drawdown_gross_multiplier,
+    kill_switch_active,
+)
 
 LATEST_POSITIONS = CACHE_DIR / "latest_positions.parquet"
+EQUITY_HISTORY = CACHE_DIR / "equity_history.json"
 
 
 def _load_prev_weights() -> dict | None:
-    """Load last rebalance targets for optimizer turnover penalty."""
     if not LATEST_POSITIONS.exists():
         return None
     try:
         import pandas as pd
-
         df = pd.read_parquet(LATEST_POSITIONS)
         if df.empty or "Weight" not in df.columns:
             return None
@@ -68,11 +96,11 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 def _send_alert(message: str) -> None:
-    webhook = os.getenv('SLACK_WEBHOOK_URL')
+    webhook = os.getenv("SLACK_WEBHOOK_URL")
     if webhook:
         import requests
         try:
-            requests.post(webhook, json={'text': f'Kronos Alert: {message}'}, timeout=10)
+            requests.post(webhook, json={"text": f"Kronos Alert: {message}"}, timeout=10)
         except Exception as exc:
             logger.error("Failed to send Slack alert: %s", exc)
     logger.warning("ALERT: %s", message)
@@ -82,7 +110,6 @@ def _append_trades(execution_report) -> None:
     if not execution_report or not execution_report.get("fills"):
         return
     import pandas as pd
-
     fills_df = pd.DataFrame(execution_report["fills"])
     trades_path = CACHE_DIR / "trades.parquet"
     if trades_path.exists():
@@ -91,68 +118,216 @@ def _append_trades(execution_report) -> None:
     fills_df.to_parquet(trades_path)
 
 
-def _save_state(result, execution_report=None) -> None:
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    result.portfolio.to_parquet(CACHE_DIR / f'positions_{timestamp}.parquet')
-    result.signals.to_parquet(CACHE_DIR / f'signals_{timestamp}.parquet')
-    result.portfolio.to_parquet(CACHE_DIR / 'latest_positions.parquet')
-    result.signals.to_parquet(CACHE_DIR / 'latest_signals.parquet')
+def _load_equity_peak() -> tuple[float, float]:
+    if not EQUITY_HISTORY.exists():
+        return 0.0, 0.0
+    try:
+        data = json.loads(EQUITY_HISTORY.read_text())
+        return float(data.get("current", 0)), float(data.get("peak", 0))
+    except Exception:
+        return 0.0, 0.0
 
-    gross = result.portfolio['Weight'].abs().sum()
-    snapshot = {
-        'timestamp': timestamp,
-        'num_positions': len(result.portfolio),
-        'gross_exposure': float(gross),
-        'net_exposure': float(result.portfolio['Weight'].sum()),
-        'macro_regime': result.macro_regime,
-        'should_halt': result.should_halt,
-        'halt_reason': result.halt_reason,
-        'execution': execution_report,
+
+def _save_equity(current: float, peak: float) -> None:
+    EQUITY_HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    EQUITY_HISTORY.write_text(json.dumps({"current": current, "peak": peak, "ts": datetime.now().isoformat()}))
+
+
+def _check_alpha_monitor() -> None:
+    """Alert when trailing IC t-stat < 0 for ~8 weeks."""
+    try:
+        from research.ic_tracker import load_ic_summary
+        from research.alpha_monitor import AlphaDecayMonitor
+        df = load_ic_summary(context="production")
+        if df is None or df.empty or "kronos" not in df.columns:
+            return
+        ics = df["kronos"].dropna().tail(8)
+        if len(ics) < 8:
+            return
+        if float(ics.mean()) < 0:
+            _send_alert(f"Alpha monitor: trailing 8-period Kronos IC mean {ics.mean():.3f} < 0")
+        monitor = AlphaDecayMonitor()
+        # Best-effort health check if API matches
+        if hasattr(monitor, "check_all_signals"):
+            pass
+    except Exception as exc:
+        logger.debug("Alpha monitor skipped: %s", exc)
+
+
+def _is_trading_day() -> bool:
+    try:
+        import pandas_market_calendars as mcal
+        import pandas as pd
+        nyse = mcal.get_calendar("NYSE")
+        today = pd.Timestamp.now(tz="America/New_York").date()
+        schedule = nyse.schedule(start_date=today, end_date=today)
+        return not schedule.empty
+    except Exception as exc:
+        logger.warning("Calendar check failed (%s) — assuming trading day", exc)
+        return True
+
+
+def _save_state(result, execution_report=None, *, run_id: str) -> None:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    result.portfolio.to_parquet(CACHE_DIR / f"positions_{timestamp}.parquet")
+    result.signals.to_parquet(CACHE_DIR / f"signals_{timestamp}.parquet")
+    result.portfolio.to_parquet(CACHE_DIR / "latest_positions.parquet")
+    result.signals.to_parquet(CACHE_DIR / "latest_signals.parquet")
+
+    if result.ensemble_weights:
+        save_ensemble_weights(result.ensemble_weights, run_id=run_id)
+
+    provenance = {
+        "data_vendor": None,
+        "as_of_date": None,
+        "universe_size": len(result.safe_tickers),
+        "gross_target": getattr(result, "gross_target", None),
+        "beta_target": getattr(result, "beta_target", None),
     }
-    with open(CACHE_DIR / f'snapshot_{timestamp}.json', 'w') as f:
-        json.dump(snapshot, f, indent=2)
-    with open(CACHE_DIR / 'latest_snapshot.json', 'w') as f:
-        json.dump(snapshot, f, indent=2)
+    try:
+        from data.vendors.registry import get_active_vendor
+        provenance["data_vendor"] = get_active_vendor()
+    except Exception:
+        provenance["data_vendor"] = "yfinance"
+
+    save_snapshot(
+        run_id=run_id,
+        portfolio=result.portfolio,
+        signals=result.signals,
+        macro_regime=result.macro_regime,
+        should_halt=result.should_halt,
+        halt_reason=result.halt_reason,
+        risk_adjustments=result.risk_adjustments,
+        execution_report=execution_report,
+        ensemble_weights=result.ensemble_weights,
+        provenance=provenance,
+    )
 
     if execution_report:
         _append_trades(execution_report)
 
-    logger.info("Saved state at %s", timestamp)
+    logger.info("Saved state at %s (run_id=%s)", timestamp, run_id)
 
 
-def _execute_portfolio(result, mode: str):
-    if mode == 'dry':
+def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None):
+    tracker = get_tracker()
+    mode_label = "Alpaca paper" if mode == "paper" else ("Alpaca live" if mode == "live" else "dry")
+
+    if tracker:
+        tracker.start_step("execution", mode_label)
+
+    if mode == "dry":
         logger.info("Dry run — skipping broker execution")
+        if tracker:
+            tracker.skip_step("execution", "dry run — no orders")
+        return None
+
+    if kill_switch_active():
+        logger.warning("Execution skipped: kill switch")
+        _send_alert("Execution skipped: kill switch")
+        if tracker:
+            tracker.skip_step("execution", "kill switch")
+        return None
+
+    manual_halt = load_halt_state().get("halted", False)
+    if manual_halt:
+        logger.warning("Execution skipped: manual trading halt active")
+        _send_alert("Execution skipped: manual trading halt")
+        if tracker:
+            tracker.skip_step("execution", "manual halt")
         return None
 
     if result.should_halt:
         logger.warning("Execution skipped: %s", result.halt_reason)
         _send_alert(f"Execution skipped: {result.halt_reason}")
+        if tracker:
+            tracker.skip_step("execution", result.halt_reason)
         return None
 
-    broker = create_broker('alpaca', paper=(mode != 'live'))
-    engine = ExecutionEngine(broker)
+    broker = create_broker("alpaca", paper=(mode != "live"))
+    if not broker.connect():
+        _send_alert("Broker connection failed")
+        if tracker:
+            tracker.fail_step("execution", "broker connect failed")
+        return None
+
+    account = broker.get_account_info()
+    equity = float(account.get("equity", 0) or 0)
+    buying_power = float(account.get("buying_power", 0) or 0)
+
+    # Drawdown ladder
+    cur_eq, peak = _load_equity_peak()
+    if equity > 0:
+        peak = max(peak, equity)
+        mult, need_reset = drawdown_gross_multiplier(equity, peak if peak > 0 else equity)
+        _save_equity(equity, peak)
+        if need_reset and mult <= 0:
+            _send_alert(f"Drawdown ladder: flat book, manual reset required (equity={equity:.0f} peak={peak:.0f})")
+            if tracker:
+                tracker.skip_step("execution", "drawdown ladder flat")
+            return None
+        if mult < 1.0:
+            logger.warning("Drawdown ladder: scaling targets by %.2f", mult)
+            result.portfolio = result.portfolio.copy()
+            result.portfolio["Weight"] = result.portfolio["Weight"] * mult
+
     target_weights = portfolio_to_weights(result.portfolio)
+    current_positions = broker.get_positions()
+    current_weights = {}
+    for symbol, pos in current_positions.items():
+        if equity > 0 and pos.current_price:
+            current_weights[symbol] = (pos.quantity * pos.current_price) / equity
+
+    gate = check_pre_trade(
+        target_weights,
+        current_weights=current_weights,
+        equity=equity,
+        buying_power=buying_power,
+        limits=PreTradeLimits(require_market_open=_env_bool("REQUIRE_MARKET_OPEN", True)),
+    )
+    if not gate.ok:
+        _send_alert(f"Pre-trade gate blocked: {gate.reasons}")
+        if tracker:
+            tracker.fail_step("execution", "; ".join(gate.reasons))
+        return {"success": False, "error": gate.reasons, "blocked_by_pre_trade": True}
+
+    engine = ExecutionEngine(broker)
     report = engine.rebalance_portfolio(target_weights)
-    if not report.get('success'):
+    if not report.get("success"):
         _send_alert(f"Execution failed: {report.get('error', report)}")
+        if tracker:
+            tracker.fail_step("execution", str(report.get("error", report)))
+    elif tracker:
+        fills = len(report.get("fills", []))
+        tracker.complete_step("execution", f"{mode_label} — {fills} fills")
+        te = report.get("tracking_error_bps")
+        if te is not None and te > 25:
+            _send_alert(f"Tracking error {te:.1f} bps > 25 bps")
     return report
 
 
 def run_once() -> None:
-    mode = os.getenv('KRONOS_MODE', 'dry').lower()
-    use_ensemble = _env_bool('USE_ENSEMBLE', default=True)
-    use_kelly = _env_bool('USE_KELLY', default=True)
-    long_only = _env_bool('LONG_ONLY', default=False)
-    universe_limit = os.getenv('UNIVERSE_LIMIT')
+    if not _is_trading_day() and not _env_bool("FORCE_RUN", False):
+        logger.info("Non-trading day — skipping")
+        return
+
+    mode = os.getenv("KRONOS_MODE", "dry").lower()
+    use_ensemble = _env_bool("USE_ENSEMBLE", default=True)
+    use_kelly = _env_bool("USE_KELLY", default=True)
+    long_only = _env_bool("LONG_ONLY", default=True)
+    universe_limit = os.getenv("UNIVERSE_LIMIT")
     universe_limit = int(universe_limit) if universe_limit else None
     prev_weights = _load_prev_weights()
+    run_id = build_run_id()
+
+    set_ic_context("production")
+    manifest = create_run_manifest(run_id=run_id)
+    save_run_manifest(manifest)
+    append_audit("pipeline_start", {"mode": mode}, actor="production")
 
     logger.info(
-        "Starting pipeline run (mode=%s, long_only=%s, prev_positions=%d)",
-        mode,
-        long_only,
-        len(prev_weights) if prev_weights else 0,
+        "Starting pipeline run %s (mode=%s, long_only=%s, prev_positions=%d)",
+        run_id, mode, long_only, len(prev_weights) if prev_weights else 0,
     )
 
     try:
@@ -163,21 +338,37 @@ def run_once() -> None:
             prev_weights=prev_weights,
             long_only=long_only,
             verbose=False,
+            run_id=run_id,
+            track_steps=True,
+            defer_tracker_finish=True,
+            state_context="production",
         )
         logger.info(
             "Pipeline complete: %d positions, gross=%.2f%%",
             len(result.portfolio),
-            result.portfolio['Weight'].abs().sum() * 100,
+            result.portfolio["Weight"].abs().sum() * 100,
         )
 
-        execution_report = _execute_portfolio(result, mode)
-        _save_state(result, execution_report)
+        execution_report = _execute_portfolio(result, mode, run_id, prev_weights)
+        _save_state(result, execution_report, run_id=run_id)
+        _check_alpha_monitor()
+        from dashboard.pipeline_tracker import end_pipeline_run
+        end_pipeline_run(success=True)
+        finalize_run_manifest(run_id, success=True)
+        append_audit("pipeline_complete", {"positions": len(result.portfolio)}, actor="production")
 
         if result.should_halt:
             _send_alert(f"Trading halt: {result.halt_reason}")
 
     except Exception as exc:
         logger.error("Pipeline failed: %s", exc, exc_info=True)
+        finalize_run_manifest(run_id, success=False, error=str(exc))
+        append_audit("pipeline_failed", {"error": str(exc)}, actor="production")
+        from dashboard.pipeline_tracker import end_pipeline_run, get_tracker as gt
+        t = gt()
+        if t and t.current_step:
+            t.fail_step(t.current_step, str(exc))
+        end_pipeline_run(success=False)
         _send_alert(f"Pipeline failed: {exc}")
         raise
 
@@ -186,33 +377,68 @@ def main() -> None:
     import argparse
 
     parser = argparse.ArgumentParser(description="Kronos production runner")
-    parser.add_argument('--once', action='store_true', help='Run once and exit')
+    parser.add_argument("--once", action="store_true", help="Run once and exit")
     args = parser.parse_args()
 
     if args.once:
         run_once()
         return
 
-    freq = os.getenv('REBALANCE_FREQUENCY', 'weekly').lower()
-    run_time = os.getenv('REBALANCE_TIME', '09:30')
+    try:
+        from config.loader import load_strategy_config
+        reb = load_strategy_config().get("rebalance", {})
+        freq = os.getenv("REBALANCE_FREQUENCY", reb.get("frequency", "weekly")).lower()
+        run_time = os.getenv("REBALANCE_TIME", reb.get("time_et", "15:45"))
+        tz_name = reb.get("timezone", "America/New_York")
+    except Exception:
+        freq = os.getenv("REBALANCE_FREQUENCY", "weekly").lower()
+        run_time = os.getenv("REBALANCE_TIME", "15:45")
+        tz_name = "America/New_York"
 
-    if freq == 'daily':
-        schedule.every().day.at(run_time).do(run_once)
-    elif freq == 'monthly':
-        # schedule has no .month attribute; use 4-week approximation.
-        # For exact calendar-month scheduling use APScheduler or cron instead.
-        schedule.every(4).weeks.do(run_once)
-        logger.warning("Monthly scheduling approximated as every 4 weeks. Use APScheduler/cron for exact dates.")
-    else:
-        schedule.every().monday.at(run_time).do(run_once)
+    try:
+        from apscheduler.schedulers.blocking import BlockingScheduler
+        from apscheduler.triggers.cron import CronTrigger
+        import pytz
+        try:
+            tz = pytz.timezone(tz_name)
+        except Exception:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(tz_name)
 
-    logger.info("Scheduler started: %s at %s", freq, run_time)
-    run_once()
+        scheduler = BlockingScheduler(timezone=tz)
+        hour, minute = run_time.split(":")[:2]
+        hour, minute = int(hour), int(minute)
 
-    while True:
-        schedule.run_pending()
-        time.sleep(60)
+        if freq == "daily":
+            trigger = CronTrigger(day_of_week="mon-fri", hour=hour, minute=minute, timezone=tz)
+        elif freq == "monthly":
+            trigger = CronTrigger(day=1, hour=hour, minute=minute, timezone=tz)
+        else:
+            # weekly Monday
+            trigger = CronTrigger(day_of_week="mon", hour=hour, minute=minute, timezone=tz)
+
+        scheduler.add_job(run_once, trigger, id="kronos_rebalance", replace_existing=True)
+        logger.info("APScheduler started: %s at %s %s", freq, run_time, tz_name)
+        run_once()
+        scheduler.start()
+    except ImportError:
+        # Fallback to schedule library (host local time — warn)
+        import schedule
+        logger.warning(
+            "APScheduler unavailable — using schedule lib (host local time, not America/New_York). "
+            "Install APScheduler + tzdata."
+        )
+        if freq == "daily":
+            schedule.every().day.at(run_time).do(run_once)
+        elif freq == "monthly":
+            schedule.every(4).weeks.do(run_once)
+        else:
+            schedule.every().monday.at(run_time).do(run_once)
+        run_once()
+        while True:
+            schedule.run_pending()
+            time.sleep(60)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

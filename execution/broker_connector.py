@@ -10,7 +10,7 @@ import pandas as pd
 import numpy as np
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
 from enum import Enum
 
@@ -170,7 +170,36 @@ class AlpacaBroker(BrokerInterface):
                 realized_pnl=float(getattr(pos, 'realized_pl', 0.0))
             )
         return positions
-    
+
+    def get_equity_history(
+        self,
+        period: str = "1M",
+        timeframe: str = "1D",
+    ) -> List[Dict]:
+        """Daily portfolio equity from Alpaca account history."""
+        self._rate_limit()
+        try:
+            history = self.client.get_portfolio_history(
+                period=period,
+                timeframe=timeframe,
+            )
+            timestamps = getattr(history, "timestamp", None) or []
+            equities = getattr(history, "equity", None) or []
+            rows = []
+            for ts, eq in zip(timestamps, equities):
+                if eq is None:
+                    continue
+                dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+                rows.append({
+                    "date": dt.strftime("%Y-%m-%d"),
+                    "value": float(eq),
+                    "source": "alpaca",
+                })
+            return rows
+        except Exception as exc:
+            print(f"[Alpaca] Portfolio history failed: {exc}")
+            return []
+
     def place_order(self, order: Order) -> Tuple[bool, str]:
         self._rate_limit()
         try:
@@ -432,6 +461,10 @@ class ExecutionEngine:
         # Calculate required trades
         trades = []
         trade_prices: Dict[str, float] = {}  # symbol -> price used for share sizing (C-3)
+        allow_fractional = os.getenv("ALPACA_FRACTIONAL", "1").lower() in ("1", "true", "yes")
+        use_limit = os.getenv("ALPACA_LIMIT_ORDERS", "1").lower() in ("1", "true", "yes")
+        limit_tol = float(os.getenv("ALPACA_LIMIT_TOLERANCE", "0.0015"))  # 15 bps from mid
+
         for symbol in all_symbols:
             target = target_weights.get(symbol, 0)
             current = current_weights.get(symbol, 0)
@@ -443,30 +476,54 @@ class ExecutionEngine:
                 if not current_price or current_price <= 0:
                     print(f"   [Execution] SKIPPING {symbol}: no reliable price (fetch failed)")
                     continue
-                shares = int(trade_value / current_price)
+                if allow_fractional:
+                    shares = trade_value / current_price
+                    # Round to 4 decimals for Alpaca fractional
+                    shares = round(shares, 4)
+                else:
+                    shares = int(trade_value / current_price)
 
-                if shares != 0:
+                if abs(shares) >= (0.0001 if allow_fractional else 1):
                     side = OrderSide.BUY if shares > 0 else OrderSide.SELL
-                    order_type = OrderType.VWAP if use_vwap else OrderType.MARKET
+                    if use_vwap:
+                        order_type = OrderType.VWAP
+                        limit_price = None
+                    elif use_limit:
+                        order_type = OrderType.LIMIT
+                        # Buy above mid, sell below mid within tolerance
+                        limit_price = (
+                            current_price * (1 + limit_tol)
+                            if side == OrderSide.BUY
+                            else current_price * (1 - limit_tol)
+                        )
+                    else:
+                        order_type = OrderType.MARKET
+                        limit_price = None
 
-                    trades.append(Order(
+                    order = Order(
                         symbol=symbol,
                         side=side,
                         quantity=abs(shares),
-                        order_type=order_type
-                    ))
+                        order_type=order_type,
+                        limit_price=limit_price,
+                    )
+                    trades.append(order)
                     trade_prices[symbol] = current_price  # C-3: record for cost accounting
-        
+
+        # Sells before buys (free buying power)
+        trades.sort(key=lambda o: (0 if o.side == OrderSide.SELL else 1, o.symbol))
+
         # Execute trades
         executed = []
         failed = []
         fills = []
         total_cost = 0.0
-        
+        turnover_notional = 0.0
+
         for order in trades:
             success = False
             order_id = None
-            
+
             if use_vwap and self.ems:
                 self.ems.submit_twap_order(
                     symbol=order.symbol,
@@ -475,18 +532,18 @@ class ExecutionEngine:
                     duration_minutes=60,
                     num_buckets=10
                 )
-                # Assume success for EMS submission
                 success = True
                 order_id = "EMS_PENDING"
             else:
                 success, order_id = self.broker.place_order(order)
-                
+
             if success:
                 executed.append(order)
-                trade_value = order.quantity * trade_prices.get(order.symbol, 0.0)  # C-3: use actual price
+                trade_value = order.quantity * trade_prices.get(order.symbol, 0.0)
+                turnover_notional += trade_value
                 cost = trade_value * self.transaction_cost
                 total_cost += cost
-                
+
                 time.sleep(0.1)
                 status = self.broker.get_order_status(order_id)
                 print(f"   [Execution] {order.symbol} {order.side.value}: {status.get('status', 'pending')}")
@@ -503,8 +560,22 @@ class ExecutionEngine:
                 })
             else:
                 failed.append(order)
-        
-        # Generate execution report
+
+        # Reconcile: compare target vs post-trade positions
+        try:
+            post_positions = self.broker.get_positions()
+            post_weights = {}
+            for symbol, pos in post_positions.items():
+                if total_equity > 0 and pos.current_price:
+                    post_weights[symbol] = (pos.quantity * pos.current_price) / total_equity
+            tracking_error_bps = 0.0
+            for symbol in set(target_weights) | set(post_weights):
+                tracking_error_bps += abs(
+                    target_weights.get(symbol, 0.0) - post_weights.get(symbol, 0.0)
+                ) * 10_000
+        except Exception:
+            tracking_error_bps = None
+
         report = {
             'success': len(failed) == 0,
             'timestamp': datetime.now().isoformat(),
@@ -516,9 +587,11 @@ class ExecutionEngine:
             'estimated_slippage_bps': self._estimate_slippage(executed),
             'positions_before': len(current_positions),
             'positions_after': len(target_weights),
-            'turnover': sum(abs(t.quantity) for t in trades) / total_equity if total_equity > 0 else 0
+            # Notional turnover / equity (not share-count / equity)
+            'turnover': turnover_notional / total_equity if total_equity > 0 else 0,
+            'tracking_error_bps': tracking_error_bps,
         }
-        
+
         self.execution_history.append(report)
         return report
     

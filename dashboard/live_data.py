@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 CACHE_DIR = Path("./data/cache")
+EQUITY_HISTORY_PATH = CACHE_DIR / "equity_history.json"
 
 
 @dataclass
@@ -126,9 +127,95 @@ def load_risk_metrics() -> Optional[Dict]:
         detector = UnifiedRegimeDetector()
         metrics = detector.analyze_current_regime()
         adjustments = detector.get_risk_adjustment_factors(metrics)
-        return {"metrics": metrics, "adjustments": adjustments}
+        return {
+            "metrics": {
+                "vol_regime": metrics.vol_regime.value,
+                "corr_regime": metrics.corr_regime.value,
+                "vix_level": float(metrics.vix_level),
+                "vix_percentile": float(metrics.vix_percentile),
+                "avg_correlation": float(metrics.avg_correlation),
+                "correlation_percentile": float(metrics.correlation_percentile),
+                "realized_vol_20d": float(metrics.realized_vol_20d),
+                "realized_vol_60d": float(metrics.realized_vol_60d),
+                "timestamp": metrics.timestamp.isoformat(),
+            },
+            "adjustments": adjustments,
+        }
     except Exception:
         return None
+
+
+def load_equity_history(days: int = 30) -> List[Dict]:
+    """
+    Live account equity curve — Alpaca portfolio history with cache fallback.
+
+    Returns list of {date, value, drawdown?, source}.
+    """
+    period_map = {30: "1M", 90: "3M", 365: "1A"}
+    period = "1M"
+    for threshold, p in sorted(period_map.items()):
+        if days <= threshold:
+            period = p
+            break
+    else:
+        period = "1A"
+
+    rows: List[Dict] = []
+    if os.getenv("ALPACA_API_KEY") and os.getenv("ALPACA_SECRET_KEY"):
+        try:
+            from execution.broker_connector import create_broker
+
+            mode = os.getenv("KRONOS_MODE", "dry").lower()
+            broker = create_broker("alpaca", paper=(mode != "live"))
+            if broker.connect() and hasattr(broker, "get_equity_history"):
+                rows = broker.get_equity_history(period=period, timeframe="1D")
+                broker.disconnect()
+                if rows:
+                    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    with open(EQUITY_HISTORY_PATH, "w") as f:
+                        json.dump(
+                            {"updated_at": datetime.now().isoformat(), "series": rows},
+                            f,
+                            indent=2,
+                        )
+        except Exception:
+            pass
+
+    if not rows and EQUITY_HISTORY_PATH.exists():
+        try:
+            with open(EQUITY_HISTORY_PATH) as f:
+                cached = json.load(f)
+            rows = cached.get("series", [])
+        except Exception:
+            rows = []
+
+    if not rows:
+        return []
+
+    values = [r["value"] for r in rows if r.get("value")]
+    peak = values[0] if values else 0.0
+    out = []
+    for r in rows:
+        v = float(r.get("value", 0))
+        if v > peak:
+            peak = v
+        dd = (peak - v) / peak if peak > 0 else 0.0
+        out.append({
+            "date": r.get("date", ""),
+            "value": v,
+            "drawdown": dd,
+            "source": r.get("source", "cache"),
+        })
+    return out[-days:] if days else out
+
+
+def _equity_delta_pct(series: List[Dict]) -> Optional[float]:
+    if len(series) < 2:
+        return None
+    prev, last = series[-2]["value"], series[-1]["value"]
+    if prev <= 0:
+        return None
+    return (last - prev) / prev
 
 
 def load_broker_state(paper: Optional[bool] = None) -> Optional[BrokerState]:
@@ -237,7 +324,14 @@ def load_live_news(tickers=None, max_articles=10) -> List[Dict]:
             return []
             
         with open(path, "r") as f:
-            all_news = json.load(f)
+            cached = json.load(f)
+
+        if isinstance(cached, dict):
+            all_news = cached.get("articles", [])
+        elif isinstance(cached, list):
+            all_news = cached
+        else:
+            all_news = []
             
         if tickers:
             all_news = [n for n in all_news if n.get("ticker") in tickers]

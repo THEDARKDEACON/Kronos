@@ -9,21 +9,32 @@ from typing import Dict, List, Optional
 import pandas as pd
 
 from data.ingestion import get_fundamentals, get_historical_ohlcv, get_universe
+from kronos_logging import get_logger
+
+logger = get_logger("pipeline")
 
 try:
-    from research.ic_tracker import load_ic_history_for_ensemble, record_predictions, settle_predictions
+    from research.ic_tracker import (
+        load_ic_history_for_ensemble,
+        record_predictions,
+        set_ic_context,
+        settle_predictions,
+    )
     IC_TRACKER_AVAILABLE = True
 except ImportError:
     IC_TRACKER_AVAILABLE = False
-from optim.portfolio import construct_portfolio
+
+from portfolio.optimizer import construct_portfolio
+from portfolio.constraints import PortfolioConstraints
 from strategy.fundamental import get_safe_universe
-from strategy.kronos_alpha import KronosAlphaGenerator
+from strategy.kronos_alpha import get_kronos_generator
 
 try:
     from signals.ensemble import AdaptiveEnsemble
     from signals.finbert_sentiment import NewsSentimentFetcher
     from signals.macro_regime import MacroRegimeDetector
     from risk.regime_detector import UnifiedRegimeDetector
+    from risk.macro_overlay import MacroRiskOverlay
 
     ENSEMBLE_AVAILABLE = True
 except ImportError:
@@ -42,13 +53,17 @@ class PipelineResult:
     halt_reason: str = ""
     risk_adjustments: Dict = field(default_factory=dict)
     macro_regime: Optional[str] = None
+    ensemble_weights: Optional[Dict[str, float]] = None
+    run_id: Optional[str] = None
+    gross_target: float = 1.0
+    beta_target: float = 1.0
+    train_cutoff_label: Optional[str] = None
 
 
 def _ohlcv_to_returns(
     ohlcv_dict: Dict[str, pd.DataFrame],
     as_of_date: Optional[str] = None,
 ) -> pd.DataFrame:
-    """Build aligned daily return matrix for regime detection."""
     series = {}
     cutoff = pd.Timestamp(as_of_date) if as_of_date else None
     for ticker, df in ohlcv_dict.items():
@@ -66,6 +81,27 @@ def _ohlcv_to_returns(
     return pd.DataFrame(series).ffill().dropna()
 
 
+def _load_cfg():
+    try:
+        from config.loader import load_strategy_config
+        return load_strategy_config()
+    except Exception:
+        return {}
+
+
+def _fundamentals_filter_enabled(as_of_date: Optional[str]) -> bool:
+    """Only apply PE/Debt filter when PIT fundamentals vendor is active or live."""
+    try:
+        from data.vendors.registry import get_active_vendor
+        vendor = get_active_vendor()
+        if "sharadar" in vendor.lower():
+            return True
+    except Exception:
+        pass
+    # Live (no as_of) can use yfinance trailing fundamentals
+    return as_of_date is None
+
+
 def run_pipeline(
     *,
     as_of_date: Optional[str] = None,
@@ -79,132 +115,206 @@ def run_pipeline(
     allow_universe_fallback: bool = False,
     prev_weights: Optional[Dict[str, float]] = None,
     long_only: bool = False,
+    run_id: Optional[str] = None,
+    track_steps: bool = True,
+    defer_tracker_finish: bool = False,
+    state_context: Optional[str] = None,
+    skip_corporate_actions: bool = True,
 ) -> PipelineResult:
     """
     Run the full signal → portfolio pipeline.
 
-    Args:
-        as_of_date: Point-in-time date (YYYY-MM-DD) for backtest; None for live.
-        use_ensemble: Combine Kronos + FinBERT + macro when available.
-        use_kelly: Use Kelly criterion in portfolio construction.
-        universe_limit: Cap tickers after fundamental filter (dev/GPU limits).
-        lookback_days: OHLCV history length for Kronos inference.
-        model_size: Kronos model size override (default from MODEL_SIZE env or 'small').
-        verbose: Print progress to stdout.
-        ohlcv_override: Pre-fetched OHLCV (backtest). Skips network fetch when provided.
-        allow_universe_fallback: Use today's universe if PIT snapshot missing.
-        prev_weights: Prior portfolio weights for turnover penalty in optimizer.
-        long_only: Drop shorts and renormalize longs (recommended for paper).
+    long_only: if True, force portfolio mode long_only (default from config is already long_only).
+    state_context: IC store namespace (production | backtest/<id> | test).
+    skip_corporate_actions: default True — yfinance auto_adjust already adjusts prices.
     """
-    model_size = model_size or os.getenv('MODEL_SIZE', 'small')
+    cfg = _load_cfg()
+    model_size = model_size or cfg.get("model_size") or os.getenv("MODEL_SIZE", "small")
+    lookback_days = int(cfg.get("lookback_days", lookback_days))
+
+    if state_context and IC_TRACKER_AVAILABLE:
+        set_ic_context(state_context)
+    elif IC_TRACKER_AVAILABLE and not state_context:
+        set_ic_context("production" if as_of_date is None else f"backtest/{run_id or 'adhoc'}")
+
+    train_cutoff = cfg.get("kronos_train_cutoff", "2024-06-01")
+    train_cutoff_label = None
+    if as_of_date and as_of_date < train_cutoff:
+        train_cutoff_label = "in-sample for foundation model"
+
+    tracker = None
+    if track_steps:
+        from dashboard.pipeline_tracker import get_tracker, start_pipeline_run
+        from dashboard.state import build_run_id, create_run_manifest, save_run_manifest
+
+        run_id = run_id or build_run_id()
+        if get_tracker() is None:
+            manifest = create_run_manifest(run_id=run_id, as_of_date=as_of_date)
+            save_run_manifest(manifest)
+            tracker = start_pipeline_run(run_id)
+        else:
+            tracker = get_tracker()
+    else:
+        run_id = run_id or None
+
+    def _vendor_detail() -> str:
+        try:
+            from data.vendors.registry import get_active_vendor
+            return get_active_vendor()
+        except Exception:
+            return "yfinance"
+
+    if tracker:
+        tracker.start_step("data_ingestion", _vendor_detail())
 
     if verbose:
-        print("=== Kronos Pipeline ===\n")
+        logger.info("=== Kronos Pipeline ===")
 
     try:
         universe = get_universe(as_of_date=as_of_date)
     except ValueError as exc:
         if allow_universe_fallback:
-            if verbose:
-                print(f"   [WARNING] PIT universe missing for {as_of_date}; using current constituents.")
+            logger.warning("PIT universe missing for %s; using current constituents.", as_of_date)
             universe = get_universe()
         else:
             raise exc
     if verbose:
-        print(f"1. Universe: {len(universe)} tickers")
+        logger.info("1. Universe: %d tickers", len(universe))
 
     fundamentals_df = get_fundamentals(universe, as_of_date=as_of_date)
-    safe_tickers = get_safe_universe(fundamentals_df, drop_bottom_pct=0.25)
+    if _fundamentals_filter_enabled(as_of_date):
+        safe_tickers = get_safe_universe(fundamentals_df, drop_bottom_pct=0.25)
+    else:
+        safe_tickers = (
+            fundamentals_df.index.tolist()
+            if not fundamentals_df.empty
+            else universe["Ticker"].tolist()
+        )
+        if verbose:
+            logger.info("2. Fundamentals filter skipped (no PIT vendor) — %d tickers", len(safe_tickers))
+
     if universe_limit:
         safe_tickers = safe_tickers[:universe_limit]
-    if verbose:
-        print(f"2. Safe universe: {len(safe_tickers)} tickers")
+    if verbose and _fundamentals_filter_enabled(as_of_date):
+        logger.info("2. Safe universe: %d tickers", len(safe_tickers))
 
     if ohlcv_override is not None:
         available = set(ohlcv_override.keys())
         safe_tickers = [t for t in safe_tickers if t in available]
         if not safe_tickers:
             safe_tickers = sorted(available)[:universe_limit] if universe_limit else sorted(available)
-            if verbose:
-                print(f"   [WARNING] Fundamental filter had no OHLCV overlap; using {len(safe_tickers)} injected tickers.")
+            logger.warning("Fundamental filter had no OHLCV overlap; using %d injected tickers.", len(safe_tickers))
         ohlcv_dict = {t: ohlcv_override[t] for t in safe_tickers}
         if verbose:
-            print(f"3. OHLCV (injected): {len(ohlcv_dict)} tickers")
+            logger.info("3. OHLCV (injected): %d tickers", len(ohlcv_dict))
     else:
         ohlcv_dict = get_historical_ohlcv(
             safe_tickers, as_of_date=as_of_date, lookback_days=lookback_days
         )
         if verbose:
-            print(f"3. OHLCV loaded: {len(ohlcv_dict)} tickers. Applying Corporate Actions...")
+            logger.info("3. OHLCV loaded: %d tickers", len(ohlcv_dict))
     if not ohlcv_dict:
         raise RuntimeError("No OHLCV data fetched — cannot run pipeline")
 
-    if ohlcv_override is None:
+    if tracker:
+        tracker.complete_step("data_ingestion", f"{len(ohlcv_dict)} tickers · {_vendor_detail()}")
+        tracker.start_step("signal_generation", f"Kronos-{model_size}")
+
+    # Corporate actions: skip by default (auto_adjust=True). Enable for unadjusted vendors.
+    if not skip_corporate_actions:
         try:
             from data.corporate_actions import adjust_universe_prices
             from datetime import datetime, timedelta
             target_ts = pd.Timestamp(as_of_date).to_pydatetime() if as_of_date else datetime.now()
             start_ts = target_ts - timedelta(days=lookback_days)
-
             ohlcv_dict = adjust_universe_prices(ohlcv_dict, start_ts, target_ts)
-            if verbose:
-                print("   Corporate Actions (Splits/Dividends) applied successfully.")
         except Exception as e:
-            if verbose:
-                print(f"   [WARNING] Failed to apply corporate actions: {e}")
-    elif verbose:
-        print("   Corporate actions skipped (injected OHLCV from backtest pre-fetch).")
+            logger.warning("Corporate actions failed: %s", e)
 
-    # Settle any pending IC predictions before generating new ones
     if IC_TRACKER_AVAILABLE:
         try:
             settle_predictions(ohlcv_dict, reference_date=as_of_date)
         except Exception as exc:
-            if verbose:
-                print(f"   [IC Tracker] Settlement skipped: {exc}")
+            logger.warning("IC settlement skipped: %s", exc)
 
-    generator = KronosAlphaGenerator(model_size=model_size, max_context=512)
+    generator = get_kronos_generator(model_size=model_size, max_context=512)
     kronos_signals = generator.generate_signals(
-        ohlcv_dict, lookback=lookback_days, pred_len=5, as_of_date=as_of_date
+        ohlcv_dict, lookback=lookback_days, as_of_date=as_of_date
     )
     if kronos_signals.empty:
         raise RuntimeError("Kronos produced no signals")
     if verbose:
-        print(f"4. Kronos signals: {len(kronos_signals)} tickers")
+        logger.info("4. Kronos signals: %d tickers", len(kronos_signals))
 
-    final_signals = kronos_signals
+    final_signals = kronos_signals.copy()
+    if "Predicted_Return" not in final_signals.columns and "Score" in final_signals.columns:
+        final_signals["Predicted_Return"] = final_signals["Score"] * 0.01
     macro_regime = None
+    ensemble_weights: Optional[Dict[str, float]] = None
+    gross_target = 1.0
+    beta_target = float(cfg.get("portfolio", {}).get("beta_target", 1.0))
+    sentiment_df = None
 
     if use_ensemble and ENSEMBLE_AVAILABLE:
         if verbose:
-            print("5. Ensemble signals (Kronos + FinBERT + macro)...")
+            logger.info("5. Ensemble (Kronos + FinBERT filter/alpha; macro overlay)...")
         sentiment_fetcher = NewsSentimentFetcher()
+        # Budget-aware: score top names by Kronos only
+        top_for_news = kronos_signals.sort_values("Predicted_Return", ascending=False).head(40).index.tolist()
         sentiment_df = sentiment_fetcher.get_universe_sentiment(
-            list(kronos_signals.index), lookback_days=7, as_of_date=as_of_date
+            top_for_news, lookback_days=7, as_of_date=as_of_date
         )
         macro_detector = MacroRegimeDetector()
         regime_state = macro_detector.get_current_regime(as_of_date=as_of_date)
         macro_regime = regime_state.primary_regime.value
         if verbose:
-            print(f"   Macro regime: {macro_regime}")
+            logger.info("   Macro regime: %s", macro_regime)
 
-        ensemble = AdaptiveEnsemble(kronos_weight=0.5, sentiment_weight=0.3, macro_weight=0.2)
+        overlay = MacroRiskOverlay()
+        targets = overlay.targets_from_regime(
+            macro_regime,
+            regime_state.confidence,
+            regime_state.secondary_regime.value if regime_state.secondary_regime else None,
+        )
+        gross_target = targets.gross_target
+        beta_target = targets.beta_target
+
+        ensemble = AdaptiveEnsemble.from_config() if hasattr(AdaptiveEnsemble, "from_config") else AdaptiveEnsemble()
         if IC_TRACKER_AVAILABLE:
-            ensemble.adapt_weights(load_ic_history_for_ensemble())
+            ensemble.adapt_weights(load_ic_history_for_ensemble(as_of_date=as_of_date))
         else:
             ensemble.adapt_weights()
+        ensemble_weights = {k: float(v) for k, v in ensemble.current_weights.items()}
         if verbose:
-            print(f"   Ensemble weights: kronos={ensemble.current_weights['kronos']:.2f} "
-                  f"sentiment={ensemble.current_weights['sentiment']:.2f} "
-                  f"macro={ensemble.current_weights['macro']:.2f}")
-        macro_tilts = macro_detector.get_regime_factor_tilts(regime_state.primary_regime)
-        ensemble_df = ensemble.combine_signals(kronos_signals, sentiment_df, macro_tilts)
-        final_signals = pd.DataFrame({
-            'Predicted_Return': ensemble_df['Raw_Predicted_Return'],
-            'Confidence': ensemble_df['Confidence'],
-        })
+            logger.info("   Ensemble weights: %s", ensemble_weights)
+
+        ensemble_df = ensemble.combine_signals(kronos_signals, sentiment_df)
+        final_signals = ensemble_df.copy()
+        if "Predicted_Return" not in final_signals.columns:
+            final_signals["Predicted_Return"] = final_signals.get(
+                "Raw_Predicted_Return", final_signals.get("Score", 0)
+            )
+        try:
+            from dashboard.state import save_latest_news
+            save_latest_news(sentiment_fetcher.dashboard_articles(max_articles=30))
+        except Exception as exc:
+            logger.debug("News dashboard cache skipped: %s", exc)
     elif verbose:
-        print("5. Skipping ensemble (Kronos-only)")
+        logger.info("5. Skipping ensemble (Kronos-only)")
+        ensemble_weights = {"kronos": 1.0, "sentiment": 0.0}
+        if ENSEMBLE_AVAILABLE:
+            overlay = MacroRiskOverlay()
+            targets = overlay.get_targets(as_of_date=as_of_date)
+            gross_target = targets.gross_target
+            beta_target = targets.beta_target
+            macro_regime = targets.primary_regime
+
+    if tracker:
+        detail = "Kronos α"
+        if use_ensemble and ENSEMBLE_AVAILABLE:
+            detail += " + FinBERT + macro overlay"
+        tracker.complete_step("signal_generation", detail)
+        tracker.start_step("portfolio_optim", "CVXPY")
 
     should_halt = False
     halt_reason = ""
@@ -224,37 +334,39 @@ def run_pipeline(
             exposure_multiplier = float(risk_adjustments.get("exposure_multiplier", 1.0))
             should_halt, halt_reason = regime_detector.should_halt_trading(regime_metrics)
             if verbose:
-                print(f"6. Risk regime: exposure={exposure_multiplier:.2f}")
-            if verbose and should_halt:
-                print(f"   Trading halt: {halt_reason}")
+                logger.info("6. Risk regime: exposure=%.2f", exposure_multiplier)
+            if should_halt:
+                logger.warning("Trading halt: %s", halt_reason)
         except Exception as exc:
-            if verbose:
-                print(f"6. Risk assessment unavailable: {exc}")
+            logger.warning("Risk assessment unavailable: %s", exc)
 
+    port_mode = "long_only"
+    if long_only:
+        port_mode = "long_only"
+    else:
+        port_mode = cfg.get("portfolio", {}).get("mode", "long_only")
+
+    cons = PortfolioConstraints.from_config({"mode": port_mode, "gross_target": gross_target})
     if verbose:
-        opt_label = 'Kelly' if use_kelly else 'Mean-Variance'
-        print(f"7. Portfolio optimization ({opt_label})...")
+        logger.info("7. Portfolio optimization (mode=%s, kelly_cap=%.2f)...", port_mode, cons.kelly_fraction_cap)
 
     portfolio = construct_portfolio(
         signals_df=final_signals,
         fundamentals_df=fundamentals_df,
         ohlcv_dict=ohlcv_dict,
-        risk_aversion=1.0,
-        l2_penalty=0.5,
         prev_weights=prev_weights,
-        use_kelly_criterion=use_kelly,
-        kelly_fraction=0.25,
+        constraints=cons,
         exposure_multiplier=exposure_multiplier,
+        gross_target=gross_target,
+        beta_target=beta_target,
+        use_kelly_criterion=use_kelly,
+        kelly_fraction=cons.kelly_fraction_cap,
     )
     if portfolio.empty:
         raise RuntimeError("Portfolio optimization returned empty result")
 
-    if long_only:
-        portfolio = apply_long_only_portfolio(portfolio)
-        if portfolio.empty:
-            raise RuntimeError("Long-only filter removed all positions")
-        if verbose:
-            print(f"   Long-only book: {len(portfolio)} positions")
+    if tracker:
+        tracker.complete_step("portfolio_optim", f"{len(portfolio)} positions")
 
     result = PipelineResult(
         portfolio=portfolio,
@@ -267,36 +379,47 @@ def run_pipeline(
         halt_reason=halt_reason,
         risk_adjustments=risk_adjustments,
         macro_regime=macro_regime,
+        ensemble_weights=ensemble_weights,
+        run_id=run_id,
+        gross_target=gross_target * exposure_multiplier,
+        beta_target=beta_target,
+        train_cutoff_label=train_cutoff_label,
     )
 
-    # Record predictions for future IC settlement
     if IC_TRACKER_AVAILABLE:
         try:
-            ensemble_df = final_signals if use_ensemble and ENSEMBLE_AVAILABLE else None
-            record_predictions(kronos_signals, ensemble_df, as_of_date=as_of_date)
+            record_predictions(
+                kronos_signals,
+                final_signals if use_ensemble else None,
+                sentiment_signals=sentiment_df,
+                as_of_date=as_of_date,
+            )
         except Exception as exc:
-            if verbose:
-                print(f"   [IC Tracker] Recording skipped: {exc}")
+            logger.warning("IC recording skipped: %s", exc)
+
+    if track_steps and not defer_tracker_finish:
+        from dashboard.pipeline_tracker import end_pipeline_run
+        end_pipeline_run(success=True)
 
     return result
 
 
 def portfolio_to_weights(portfolio: pd.DataFrame) -> Dict[str, float]:
-    """Convert portfolio DataFrame to symbol → weight dict for execution."""
     if portfolio.empty:
         return {}
-    return portfolio['Weight'].to_dict()
+    return portfolio["Weight"].to_dict()
 
 
 def apply_long_only_portfolio(portfolio: pd.DataFrame) -> pd.DataFrame:
-    """Keep long positions only and renormalize to 100% gross (paper-safe)."""
+    """
+    Deprecated renormalization hack — kept for tests/compat.
+    Prefer PortfolioConstraints(mode='long_only') in construct_portfolio.
+    """
     if portfolio.empty or "Weight" not in portfolio.columns:
         return portfolio
-
     out = portfolio[portfolio["Weight"] > 0.001].copy()
     if out.empty:
         return out
-
     gross = out["Weight"].sum()
     if gross > 0:
         out["Weight"] = out["Weight"] / gross

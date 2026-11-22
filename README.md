@@ -49,6 +49,25 @@
 
 </div>
 
+## Quant remediation (this fork)
+
+This repository adds a production-oriented quant stack on top of the Kronos foundation model.
+Key flows after the remediation:
+
+1. **Signal panel** — `python scripts/build_signal_panel.py --start YYYY-MM-DD` writes
+   `state/signals/panel/{kronos,macro,finbert}/{date}.parquet` (resumable, namespaced).
+2. **Research** — `python -m research.evaluate --signal-panel ... --return-panel ...` reports
+   rank IC, deciles, bootstrap CI, deflated Sharpe vs baselines (momentum / reversal / low-vol).
+3. **Portfolio** — long-only, vol-targeted, beta-banded construction in `portfolio/optimizer.py`
+   (macro is a **risk overlay**, FinBERT defaults to **filter** mode).
+4. **Production** — `python scripts/run_production.py` schedules in `America/New_York`,
+   runs pre-trade gates + drawdown ladder, executes sells-before-buys on Alpaca.
+
+Config: [`config/strategy.yaml`](config/strategy.yaml), gates: [`config/go_live.yaml`](config/go_live.yaml).
+State lives under `KRONOS_STATE_DIR` (default `./state/`). Setup: `bash scripts/setup_venv.sh`.
+
+Archived unused UIs/modules: [`archive/README.md`](archive/README.md).
+
 ## 📰 News
 *   🚩 **[2025.11.10]** Kronos has been accpeted by AAAI 2026.
 *   🚩 **[2025.08.17]** We have released the scripts for fine-tuning! Check them out to adapt Kronos to your own tasks.
@@ -274,11 +293,69 @@ streamlit run dashboard/app.py
 | `USE_KELLY` | Kelly criterion in optimizer |
 | `LONG_ONLY` | Drop shorts, renormalize longs (recommended for paper) |
 | `UNIVERSE_LIMIT` | Cap tickers after fundamental filter |
+| `DATA_VENDOR` | `yfinance`, `sharadar`, `polygon`, or `auto` (default) |
+| `NASDAQ_DATA_LINK_API_KEY` | Sharadar PIT fundamentals + EOD (via Nasdaq Data Link) |
+| `POLYGON_API_KEY` | Polygon daily OHLCV (used when `DATA_VENDOR=auto` or `polygon`) |
 | `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` | Required for paper/live |
 | `NEWSAPI_KEY` | Optional — sentiment falls back to neutral |
 | `REBALANCE_FREQUENCY` | `daily`, `weekly`, or `monthly` (production runner) |
 
 See `.env.example` for the full list.
+
+### Market Data Vendors (Phase 1)
+
+`data/vendors/` routes OHLCV and fundamentals through a pluggable provider:
+
+| `DATA_VENDOR` | OHLCV | Fundamentals |
+|---------------|-------|--------------|
+| `yfinance` (default when no keys) | Yahoo | Yahoo (90-day PIT lag) |
+| `sharadar` | Sharadar SEP | Sharadar SF1 (`datekey` PIT) |
+| `polygon` | Polygon aggregates | Sharadar if key set, else Yahoo |
+| `auto` | Best available from env keys | Sharadar if key set, else Yahoo |
+
+Set `NASDAQ_DATA_LINK_API_KEY` for institutional-grade PIT fundamentals. Set `POLYGON_API_KEY` for vendor daily bars. Validate with `python3 scripts/validate_env.py`.
+
+### Dashboard API (Figma frontend)
+
+REST backend for the React/Figma dashboard — replaces Streamlit for production monitoring.
+
+```bash
+pip install fastapi uvicorn   # included in requirements.txt
+python3 scripts/run_dashboard_api.py
+# → http://localhost:8000/api/v1/live
+# → http://localhost:8000/docs (OpenAPI)
+```
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/v1/live` | Full Live Pipeline payload (KPIs, holdings, drift, alerts) |
+| `GET /api/v1/backtest` | Walk-forward results JSON |
+| `GET /api/v1/research/ic` | IC history + ensemble weights |
+| `GET /api/v1/provenance` | Mode, git commit, vendor, freshness |
+| `GET /api/v1/pipeline/status` | Stepper state (ingestion → execution) |
+| `POST /api/v1/controls/halt` | Manual trading halt (requires `DASHBOARD_API_KEY`) |
+
+### Dashboard UI (React + Vite)
+
+Figma-aligned frontend in `dashboard-ui/`:
+
+```bash
+python3 scripts/run_dashboard_api.py    # API on :8000
+python3 scripts/run_dashboard_ui.py     # UI on :5173
+```
+
+Three screens: **Live Pipeline**, **Backtest Results**, **Research Analysis**.
+
+**Cache contracts** (written by `run_production.py` / `run_pipeline`):
+
+| File | Contents |
+|------|----------|
+| `data/cache/run_manifest.json` | Run ID, config hash, git commit, vendor |
+| `data/cache/pipeline_status.json` | Live stepper for Figma sidebar |
+| `data/cache/latest_snapshot.json` | KPIs, regime, trading_status, provenance |
+| `data/cache/ensemble_weights.json` | Adaptive ensemble weights |
+| `data/cache/halt_state.json` | Manual halt latch |
+| `data/audit/audit.jsonl` | Append-only operator audit log |
 
 ### Ops Scripts
 

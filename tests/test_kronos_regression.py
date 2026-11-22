@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 pytestmark = pytest.mark.integration
-import torch
+torch = pytest.importorskip("torch")
 from tqdm import tqdm
 
 from model import Kronos, KronosPredictor, KronosTokenizer

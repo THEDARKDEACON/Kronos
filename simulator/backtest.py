@@ -15,6 +15,7 @@ Usage:
 import sys
 import json
 import argparse
+import os
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -28,8 +29,33 @@ from data.ingestion import get_universe, get_fundamentals, get_historical_ohlcv
 from strategy.fundamental import get_safe_universe
 from pipeline.core import run_pipeline
 
-EXPERIMENTS_DIR = Path(__file__).resolve().parent.parent / "experiments"
+try:
+    from config.paths import EXPERIMENTS_DIR as _EXP
+    EXPERIMENTS_DIR = _EXP
+except Exception:
+    EXPERIMENTS_DIR = Path(__file__).resolve().parent.parent / "experiments"
 EXPERIMENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+try:
+    from config.loader import load_strategy_config
+    HORIZON_TRADING_DAYS = int(load_strategy_config().get("signal_horizon_days", 5))
+except Exception:
+    HORIZON_TRADING_DAYS = 5
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _ohlcv_prefetch_end_date(end_date: str) -> str:
+    """Cap OHLCV fetch at simulation horizon (no future-bar revision bias)."""
+    end_ts = pd.Timestamp(end_date)
+    cap = end_ts + pd.offsets.BDay(HORIZON_TRADING_DAYS + 5)
+    today = pd.Timestamp(datetime.now().date())
+    return min(cap, today).strftime("%Y-%m-%d")
 
 
 def _monthly_dates(start: str, end: str) -> List[str]:
@@ -47,7 +73,15 @@ def _realised_return(
     weights: pd.Series,
     as_of_date: str,
     horizon_trading_days: int = 21,
+    delist_return: float = -0.30,
 ):
+    """
+    Realised portfolio return over the holding horizon.
+
+    Missing future bars: hold last available price (no artificial -100% / +100%).
+    If the name disappears entirely after entry and ``delist_return`` is set,
+    apply that terminal return for long weights only (shorts get 0).
+    """
     as_of_ts = pd.Timestamp(as_of_date)
     daily_portfolio_returns = np.zeros(horizon_trading_days)
 
@@ -61,6 +95,10 @@ def _realised_return(
         df = df.sort_values("timestamps").reset_index(drop=True)
         future = df[df["timestamps"] > as_of_ts].reset_index(drop=True)
         if len(future) == 0:
+            # No future bars: treat as delisting for longs only
+            if weight > 0 and delist_return is not None:
+                for i in range(horizon_trading_days):
+                    daily_portfolio_returns[i] += weight * delist_return
             continue
 
         p_start = float(future.iloc[0]["open"])
@@ -68,13 +106,16 @@ def _realised_return(
             continue
 
         actual_days = min(horizon_trading_days, len(future))
+        last_ret = 0.0
         for i in range(actual_days):
             p_current = float(future.iloc[i]["close"])
-            daily_portfolio_returns[i] += weight * ((p_current - p_start) / p_start)
+            last_ret = (p_current - p_start) / p_start
+            daily_portfolio_returns[i] += weight * last_ret
 
+        # Pad with last available return (flat mark), never fabricated +/-100%
         if actual_days < horizon_trading_days:
             for i in range(actual_days, horizon_trading_days):
-                daily_portfolio_returns[i] += weight * -1.0
+                daily_portfolio_returns[i] += weight * last_ret
 
     return float(daily_portfolio_returns[-1]), float(np.min(daily_portfolio_returns))
 
@@ -91,6 +132,7 @@ class WalkForwardBacktest:
         strict_pit: bool = True,
         use_ensemble: bool = True,
         use_kelly: bool = True,
+        long_only: Optional[bool] = None,
     ):
         self.start_date = start_date
         self.end_date = end_date or datetime.now().strftime("%Y-%m-%d")
@@ -100,6 +142,15 @@ class WalkForwardBacktest:
         self.strict_pit = strict_pit
         self.use_ensemble = use_ensemble
         self.use_kelly = use_kelly
+        self.long_only = long_only if long_only is not None else _env_bool("LONG_ONLY", default=True)
+        self.run_id = f"wf_{self.start_date}_{self.end_date}_{universe_limit}"
+        try:
+            from config.loader import load_strategy_config
+            self.train_cutoff = load_strategy_config().get("kronos_train_cutoff", "2024-06-01")
+        except Exception:
+            self.train_cutoff = "2024-06-01"
+        self.in_sample_steps = 0
+        self.out_of_sample_steps = 0
 
         if seed is not None:
             np.random.seed(seed)
@@ -148,16 +199,27 @@ class WalkForwardBacktest:
         print(f"OHLCV candidate universe: {len(seed_tickers)} tickers")
 
         start_ts = pd.Timestamp(self.start_date)
-        today_ts = pd.Timestamp(datetime.now().date())
-        days_ago = max(0, (today_ts - start_ts).days)
+        prefetch_end = _ohlcv_prefetch_end_date(self.end_date)
+        prefetch_ts = pd.Timestamp(prefetch_end)
+        days_ago = max(0, (prefetch_ts - start_ts).days)
         lookback_needed = days_ago + 580 + 60
 
-        print(f"Pre-fetching OHLCV ({lookback_needed} calendar days)...")
+        print(f"Pre-fetching OHLCV ({lookback_needed} calendar days, capped at {prefetch_end})...")
         self.ohlcv_dict = get_historical_ohlcv(
             seed_tickers,
-            as_of_date=None,
+            as_of_date=prefetch_end,
             lookback_days=lookback_needed,
         )
+        try:
+            from data.corporate_actions import adjust_universe_prices
+            from datetime import timedelta
+
+            target_ts = prefetch_ts.to_pydatetime()
+            start_adj = (prefetch_ts - timedelta(days=lookback_needed)).to_pydatetime()
+            self.ohlcv_dict = adjust_universe_prices(self.ohlcv_dict, start_adj, target_ts)
+            print("Corporate actions applied to pre-fetched OHLCV.")
+        except Exception as exc:
+            print(f"[WARNING] Corporate action adjustment skipped: {exc}")
         print(f"OHLCV loaded: {len(self.ohlcv_dict)} tickers")
 
         self.equity_curve: List[Dict] = []
@@ -206,31 +268,50 @@ class WalkForwardBacktest:
                 ohlcv_override=ohlcv_pit,
                 allow_universe_fallback=not self.strict_pit,
                 prev_weights=prev_w,
+                long_only=self.long_only,
                 verbose=False,
+                track_steps=False,
+                state_context=f"backtest/{self.run_id}",
+                skip_corporate_actions=True,
             )
         except Exception as exc:
             print(f"  Pipeline failed for {as_of_date}: {exc}")
             return None
 
+        if as_of_date < self.train_cutoff:
+            self.in_sample_steps += 1
+            print(f"  [LABEL] {as_of_date} in-sample for foundation model (cutoff={self.train_cutoff})")
+        else:
+            self.out_of_sample_steps += 1
+
         portfolio = result.portfolio
         if portfolio.empty:
             return None
 
-        weights = portfolio["Weight"]
-
-        turnover_cost = 0.0
-        if self.previous_weights is not None:
-            all_t = set(weights.index) | set(self.previous_weights.index)
-            turnover = sum(
-                abs(weights.get(t, 0.0) - self.previous_weights.get(t, 0.0))
-                for t in all_t
-            )
+        if result.should_halt:
+            print(f"  [HALT] {result.halt_reason} — holding prior positions (production parity)")
+            if self.previous_weights is not None:
+                weights = self.previous_weights.copy()
+            else:
+                weights = pd.Series(dtype=float)
+            executed_portfolio = None
         else:
-            turnover = sum(abs(weights.get(t, 0.0)) for t in weights.index)
-        turnover_cost = turnover * self.transaction_cost
+            weights = portfolio["Weight"]
+            executed_portfolio = portfolio
+
+        from simulator.costs import estimate_rebalance_cost_bps
+        if result.should_halt:
+            turnover_cost = 0.0
+        else:
+            turnover_cost = estimate_rebalance_cost_bps(
+                self.previous_weights.to_dict() if self.previous_weights is not None else None,
+                weights.to_dict() if len(weights) else {},
+                ohlcv_dict=self.ohlcv_dict,
+                floor_bps=self.transaction_cost * 10_000,
+            )
 
         gross_ret, min_intra_ret = _realised_return(
-            self.ohlcv_dict, weights, as_of_date, horizon_trading_days=21
+            self.ohlcv_dict, weights, as_of_date, horizon_trading_days=HORIZON_TRADING_DAYS
         )
         net_ret = gross_ret - turnover_cost
 
@@ -251,11 +332,17 @@ class WalkForwardBacktest:
             "net_ret": round(net_ret, 6),
             "drawdown": round(drawdown, 6),
             "turnover_cost": round(turnover_cost, 6),
-            "n_positions": len(portfolio),
+            "n_positions": len(weights) if len(weights) else 0,
             "should_halt": result.should_halt,
+            "halt_reason": result.halt_reason,
         })
-        self.positions_history.append({"date": as_of_date, "positions": weights.to_dict()})
-        self.previous_weights = weights
+        if executed_portfolio is not None:
+            self.positions_history.append({"date": as_of_date, "positions": weights.to_dict()})
+            self.previous_weights = weights
+        elif self.previous_weights is not None:
+            self.positions_history.append(
+                {"date": as_of_date, "positions": self.previous_weights.to_dict()}
+            )
 
         print(f"  Gross Return: {gross_ret:.2%}  Net: {net_ret:.2%}  Drawdown: {drawdown:.2%}")
         print(f"  Portfolio Value: {self.current_value:.4f}  (Peak: {self.peak_value:.4f})")
@@ -264,7 +351,7 @@ class WalkForwardBacktest:
             self.circuit_breaker = True
             print(f"\n[CIRCUIT BREAKER] Drawdown {drawdown:.2%} > limit {self.max_drawdown:.2%}")
 
-        return portfolio
+        return executed_portfolio
 
     def _compute_metrics(self) -> Dict:
         if len(self.equity_curve) < 2:
@@ -315,6 +402,17 @@ class WalkForwardBacktest:
                 print(f"  Skipping {date}: {exc}")
 
         metrics = self._compute_metrics()
+        # Optional stress report on last weights
+        stress = {}
+        try:
+            if self.previous_weights is not None and len(self.previous_weights):
+                from risk.stress_testing import StressTestEngine
+                engine = StressTestEngine()
+                # Lightweight: attach placeholder; full scenarios need factor returns
+                stress = {"note": "StressTestEngine available; run generate_stress_report for detail"}
+        except Exception as exc:
+            stress = {"error": str(exc)}
+
         results = {
             "metrics": metrics,
             "equity_curve": self.equity_curve,
@@ -323,11 +421,18 @@ class WalkForwardBacktest:
                 for p in self.positions_history
             ],
             "run_timestamp": datetime.now().isoformat(),
+            "train_cutoff": self.train_cutoff,
+            "in_sample_steps": self.in_sample_steps,
+            "out_of_sample_steps": self.out_of_sample_steps,
+            "stress": stress,
             "config": {
                 "use_ensemble": self.use_ensemble,
                 "use_kelly": self.use_kelly,
                 "universe_limit": self.universe_limit,
                 "strict_pit": self.strict_pit,
+                "long_only": self.long_only,
+                "horizon_trading_days": HORIZON_TRADING_DAYS,
+                "state_context": f"backtest/{self.run_id}",
             },
         }
 
@@ -352,6 +457,7 @@ if __name__ == "__main__":
     parser.add_argument("--allow-fallback", action="store_true")
     parser.add_argument("--no-ensemble", action="store_true")
     parser.add_argument("--no-kelly", action="store_true")
+    parser.add_argument("--long-only", action="store_true")
     args = parser.parse_args()
 
     sim = WalkForwardBacktest(
@@ -363,5 +469,6 @@ if __name__ == "__main__":
         strict_pit=not args.allow_fallback,
         use_ensemble=not args.no_ensemble,
         use_kelly=not args.no_kelly,
+        long_only=True if args.long_only else None,
     )
     sim.run()

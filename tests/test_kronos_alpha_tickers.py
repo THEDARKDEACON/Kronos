@@ -42,6 +42,9 @@ def test_valid_ticker_list_length_matches_predictions(monkeypatch, sample_ohlcv)
     gen.batch_size = 32
     gen.use_amp = False
     gen.device = 'cpu'
+    gen.sample_count = 1
+    gen.temperature = 1.0
+    gen.top_p = 0.9
 
     captured = {}
 
@@ -55,11 +58,23 @@ def test_valid_ticker_list_length_matches_predictions(monkeypatch, sample_ohlcv)
     gen.predictor = type('P', (), {'predict_batch': lambda self, **kw: fake_predict_batch(**kw)})()
 
     import strategy.kronos_alpha as mod
+    import contextlib
+    monkeypatch.setattr(mod, 'KRONOS_AVAILABLE', True)
     monkeypatch.setattr(mod, 'torch', type('T', (), {
-        'cuda': type('C', (), {'amp': type('A', (), {'autocast': staticmethod(lambda **k: __import__('contextlib').nullcontext())})()})()
+        'manual_seed': staticmethod(lambda s: None),
+        'cuda': type('C', (), {
+            'is_available': staticmethod(lambda: False),
+            'manual_seed_all': staticmethod(lambda s: None),
+            'amp': type('A', (), {
+                'autocast': staticmethod(lambda **k: contextlib.nullcontext())
+            })(),
+            'empty_cache': staticmethod(lambda: None),
+        })(),
     })())
 
-    signals = KronosAlphaGenerator.generate_signals(gen, sample_ohlcv, lookback=100, pred_len=2)
+    signals = KronosAlphaGenerator.generate_signals(
+        gen, sample_ohlcv, lookback=100, pred_len=2, sample_count=1
+    )
 
     assert len(signals) == captured['n'] == len(sample_ohlcv)
     assert set(signals.index) == set(sample_ohlcv.keys())

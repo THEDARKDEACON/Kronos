@@ -69,7 +69,7 @@ def test_run_pipeline_passes_as_of_date_to_kronos(mock_pipeline_data):
     with patch('pipeline.core.get_universe', return_value=universe), \
          patch('pipeline.core.get_fundamentals', return_value=fundamentals), \
          patch('pipeline.core.get_safe_universe', return_value=['AAPL', 'MSFT']), \
-         patch('pipeline.core.KronosAlphaGenerator', return_value=mock_gen), \
+         patch('pipeline.core.get_kronos_generator', return_value=mock_gen), \
          patch('pipeline.core.construct_portfolio', return_value=portfolio) as mock_opt, \
          patch('pipeline.core.ENSEMBLE_AVAILABLE', False), \
          patch('pipeline.core.settle_predictions'), \
@@ -93,20 +93,30 @@ def test_ensemble_adapt_weights_receives_ic_history(mock_pipeline_data):
     mock_gen = MagicMock()
     mock_gen.generate_signals.return_value = kronos_signals
     mock_ensemble_cls = MagicMock()
-    mock_ensemble = mock_ensemble_cls.return_value
+    mock_ensemble = MagicMock()
+    mock_ensemble_cls.return_value = mock_ensemble
+    mock_ensemble_cls.from_config.return_value = mock_ensemble
     mock_ensemble.combine_signals.return_value = pd.DataFrame({
         'Raw_Predicted_Return': [0.03, -0.01],
+        'Predicted_Return': [0.03, -0.01],
         'Confidence': [0.8, 0.7],
     }, index=['AAPL', 'MSFT'])
+    mock_ensemble.current_weights = {'kronos': 0.7, 'sentiment': 0.3}
 
     ic_hist = {'kronos': [0.05, 0.04], 'sentiment': [], 'macro': []}
+
+    mock_overlay = MagicMock()
+    mock_overlay.targets_from_regime.return_value = MagicMock(
+        gross_target=1.0, beta_target=1.0, primary_regime='risk_on', confidence=0.8
+    )
 
     with patch('pipeline.core.get_universe', return_value=universe), \
          patch('pipeline.core.get_fundamentals', return_value=fundamentals), \
          patch('pipeline.core.get_safe_universe', return_value=['AAPL', 'MSFT']), \
-         patch('pipeline.core.KronosAlphaGenerator', return_value=mock_gen), \
+         patch('pipeline.core.get_kronos_generator', return_value=mock_gen), \
          patch('pipeline.core.construct_portfolio', return_value=portfolio), \
          patch('pipeline.core.AdaptiveEnsemble', mock_ensemble_cls), \
+         patch('pipeline.core.MacroRiskOverlay', return_value=mock_overlay), \
          patch('pipeline.core.NewsSentimentFetcher') as mock_news, \
          patch('pipeline.core.MacroRegimeDetector') as mock_macro, \
          patch('pipeline.core.UnifiedRegimeDetector') as mock_risk, \
@@ -120,12 +130,15 @@ def test_ensemble_adapt_weights_receives_ic_history(mock_pipeline_data):
             'Sentiment_Score': [0.1, -0.1],
             'Confidence': [0.5, 0.5],
         }, index=['AAPL', 'MSFT'])
-        mock_macro.return_value.get_current_regime.return_value.primary_regime.value = 'risk_on'
-        mock_macro.return_value.get_regime_factor_tilts.return_value = {}
+        regime = MagicMock()
+        regime.primary_regime.value = 'risk_on'
+        regime.secondary_regime = None
+        regime.confidence = 0.8
+        mock_macro.return_value.get_current_regime.return_value = regime
         mock_risk.return_value.analyze_current_regime.return_value = MagicMock()
         mock_risk.return_value.get_risk_adjustment_factors.return_value = {'exposure_multiplier': 1.0}
         mock_risk.return_value.should_halt_trading.return_value = (False, '')
 
-        run_pipeline(as_of_date='2024-06-01', ohlcv_override=ohlcv, verbose=False)
+        run_pipeline(as_of_date='2024-06-01', ohlcv_override=ohlcv, verbose=False, track_steps=False)
 
     mock_ensemble.adapt_weights.assert_called_once_with(ic_hist)

@@ -273,7 +273,25 @@ class NewsSentimentFetcher:
         self.cache: Dict[str, pd.DataFrame] = {}
         self._last_request_time = 0
         self._min_request_interval = 1.2  # NewsAPI free tier: 100 requests/day = ~1 per 14min
+        self._dashboard_articles: List[Dict] = []
         # For paid tier: reduce to 0.1 (10 req/sec)
+
+    @staticmethod
+    def _sentiment_label(score: float) -> str:
+        if score > 0.15:
+            return "positive"
+        if score < -0.15:
+            return "negative"
+        return "neutral"
+
+    def dashboard_articles(self, max_articles: int = 30) -> List[Dict]:
+        """Return scored articles collected during sentiment fetch (newest first)."""
+        articles = sorted(
+            self._dashboard_articles,
+            key=lambda a: a.get("time", ""),
+            reverse=True,
+        )
+        return articles[:max_articles]
         
     def fetch_news_headlines(
         self,
@@ -322,8 +340,13 @@ class NewsSentimentFetcher:
             print(f"[NewsAPI] Rate limiting: sleeping {sleep_time:.1f}s")
             time.sleep(sleep_time)
         
-        # Build query - search for ticker symbol and company name
-        query = f"{ticker} stock OR {ticker} earnings OR {ticker} finance"
+        # Query by ticker + optional company name (caller may pass "AAPL:Apple")
+        if ":" in ticker:
+            sym, company = ticker.split(":", 1)
+            query = f'("{company}" OR {sym}) AND (stock OR earnings OR shares)'
+            ticker = sym
+        else:
+            query = f'("{ticker}") AND (stock OR earnings OR finance)'
         
         anchor = pd.Timestamp(as_of_date) if as_of_date else pd.Timestamp.now()
 
@@ -413,6 +436,19 @@ class NewsSentimentFetcher:
                 hours_ago = (current_time - item_time).total_seconds() / 3600
             except:
                 hours_ago = i * 24  # Fallback
+
+            score = float(sentiment)
+            self._dashboard_articles.append({
+                "ticker": ticker,
+                "title": item.get("title", ""),
+                "headline": item.get("title", ""),
+                "score": score,
+                "sentiment": self._sentiment_label(score),
+                "source": item.get("source", ""),
+                "time": item.get("published_at", ""),
+                "url": item.get("url", ""),
+                "impact": "high" if abs(score) > 0.5 else "medium" if abs(score) > 0.2 else "low",
+            })
             
             # Exponential decay: weight = exp(-hours/48) => half-life of 2 days
             decay = np.exp(-hours_ago / 48)

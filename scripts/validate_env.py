@@ -93,11 +93,54 @@ def check_fred() -> dict:
         return _status(False, str(exc))
 
 
+def check_data_vendor() -> dict:
+    from data.vendors.registry import get_active_vendor, resolve_vendor_config
+
+    vendor = os.getenv("DATA_VENDOR", "auto")
+    active = get_active_vendor()
+    ohlcv_v, fund_v = resolve_vendor_config()
+
+    if ohlcv_v == "sharadar" or fund_v == "sharadar":
+        key = os.getenv("NASDAQ_DATA_LINK_API_KEY") or os.getenv("SHARADAR_API_KEY")
+        if not key:
+            return _status(False, "Sharadar selected but NASDAQ_DATA_LINK_API_KEY missing")
+        try:
+            resp = requests.get(
+                "https://data.nasdaq.com/api/v3/datatables/SHARADAR/TICKERS.json",
+                params={"api_key": key, "per_page": 1},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                return _status(True, f"active={active}")
+            return _status(False, f"Sharadar HTTP {resp.status_code}")
+        except Exception as exc:
+            return _status(False, str(exc))
+
+    if ohlcv_v == "polygon":
+        key = os.getenv("POLYGON_API_KEY")
+        if not key:
+            return _status(False, "Polygon selected but POLYGON_API_KEY missing")
+        try:
+            resp = requests.get(
+                "https://api.polygon.io/v3/reference/tickers",
+                params={"ticker": "AAPL", "apiKey": key},
+                timeout=15,
+            )
+            if resp.status_code == 200:
+                return _status(True, f"active={active}")
+            return _status(False, f"Polygon HTTP {resp.status_code}")
+        except Exception as exc:
+            return _status(False, str(exc))
+
+    return _status(True, f"yfinance fallback (active={active})")
+
+
 CHECKS = {
     "alpaca": check_alpaca,
     "newsapi": check_newsapi,
     "slack": check_slack,
     "fred": check_fred,
+    "data_vendor": check_data_vendor,
 }
 
 

@@ -1,0 +1,52 @@
+# Kronos strategy / portfolio defaults (single source of truth for knobs)
+
+signal_horizon_days: 5          # business days; Kronos pred_len, IC settlement, rebalance cadence
+kronos_train_cutoff: "2024-06-01"  # periods before this are labeled in-sample for foundation model
+model_size: small
+lookback_days: 400
+sample_count: 10
+temperature: 1.0
+top_p: 0.9
+
+ensemble:
+  kronos_weight: 0.7
+  sentiment_weight: 0.3
+  min_ic_observations: 12
+  shrink_prior_n: 26
+  adaptation_speed: 0.1
+  finbert_mode: filter          # filter | alpha
+  sentiment_filter_z: -1.5
+  earnings_blackout_days: 2
+
+portfolio:
+  mode: long_only               # long_only | long_short
+  vol_target_annual: 0.12
+  max_name_weight: 0.05
+  max_sector_weight: 0.25
+  beta_target: 1.0
+  beta_band: 0.1
+  top_k: 40
+  turnover_budget: 0.40
+  transaction_cost: 0.0005
+  kelly_fraction_cap: 0.25
+  portfolio_aum: 1000000
+  risk_aversion: 1.0
+  l2_penalty: 0.1
+
+macro_overlay:
+  risk_on_gross: 1.0
+  recovery_gross: 0.9
+  risk_off_gross: 0.6
+  recession_gross: 0.4
+
+drawdown_ladder:
+  - threshold: 0.10
+    gross_multiplier: 0.5
+  - threshold: 0.15
+    gross_multiplier: 0.0
+    require_manual_reset: true
+
+rebalance:
+  frequency: weekly             # daily | weekly | monthly
+  time_et: "15:45"
+  timezone: America/New_York

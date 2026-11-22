@@ -71,13 +71,20 @@ class VolatilityRegimeDetector:
         start_date = (as_of_date - timedelta(days=self.lookback)).strftime('%Y-%m-%d')
         
         try:
-            vix_data = yf.download('^VIX', start=start_date, end=end_date, progress=False)
+            # Inclusive end: yfinance end is exclusive
+            end_excl = (as_of_date + timedelta(days=1)).strftime('%Y-%m-%d')
+            vix_data = yf.download(
+                '^VIX', start=start_date, end=end_excl, progress=False, auto_adjust=True
+            )
             if not vix_data.empty:
-                return vix_data['Close'].squeeze()
+                close = vix_data['Close']
+                if isinstance(close, pd.DataFrame):
+                    close = close.iloc[:, 0]
+                return pd.to_numeric(close.squeeze(), errors='coerce').dropna()
         except Exception as e:
             warnings.warn(f"Failed to fetch VIX data: {e}")
-        
-        return pd.Series()
+
+        return pd.Series(dtype=float)
     
     def calculate_realized_volatility(self, 
                                      returns: pd.Series, 
@@ -349,29 +356,38 @@ class UnifiedRegimeDetector:
     def should_halt_trading(self, metrics: Optional[RegimeMetrics] = None) -> Tuple[bool, str]:
         """
         Determine if trading should be halted due to extreme conditions.
-        
+
         Returns: (should_halt, reason)
         """
         if metrics is None:
             metrics = self.current_metrics
-        
+
         if metrics is None:
             return False, "No metrics available"
-        
+
         # Crisis-level VIX
         if metrics.vix_level > 40:
             return True, f"VIX crisis level: {metrics.vix_level:.1f}"
-        
+
         # Extreme correlation (all stocks moving together)
         if metrics.avg_correlation > 0.9:
             return True, f"Extreme correlation: {metrics.avg_correlation:.2f}"
-        
-        # VIX spike (>50% increase in 5 days)
-        if len(self.vol_detector.vix_history) >= 5:
-            vix_5d_ago = self.vol_detector.vix_history[-5]
-            if vix_5d_ago > 0 and metrics.vix_level / vix_5d_ago > 1.5:
-                return True, f"VIX spike: {vix_5d_ago:.1f} -> {metrics.vix_level:.1f}"
-        
+
+        # VIX spike (>50% increase in 5 trading days) — fetch series, don't rely on in-memory history
+        try:
+            vix_series = self.vol_detector.fetch_vix_data()
+            if vix_series is not None and len(vix_series) >= 6:
+                vix_now = float(vix_series.iloc[-1])
+                vix_5d_ago = float(vix_series.iloc[-6])
+                if vix_5d_ago > 0 and vix_now / vix_5d_ago > 1.5:
+                    return True, f"VIX spike: {vix_5d_ago:.1f} -> {vix_now:.1f}"
+        except Exception:
+            # Fallback to in-memory history if fetch fails
+            if len(self.vol_detector.vix_history) >= 5:
+                vix_5d_ago = self.vol_detector.vix_history[-5]
+                if vix_5d_ago > 0 and metrics.vix_level / vix_5d_ago > 1.5:
+                    return True, f"VIX spike: {vix_5d_ago:.1f} -> {metrics.vix_level:.1f}"
+
         return False, "Normal conditions"
 
 

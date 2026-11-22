@@ -57,11 +57,12 @@ def test_run_pipeline_dry(mock_pipeline_data):
          patch('pipeline.core.get_fundamentals', return_value=fundamentals), \
          patch('pipeline.core.get_safe_universe', return_value=['AAPL', 'MSFT']), \
          patch('pipeline.core.get_historical_ohlcv', return_value=ohlcv), \
-         patch('pipeline.core.KronosAlphaGenerator', return_value=mock_gen), \
+         patch('pipeline.core.get_kronos_generator', return_value=mock_gen), \
          patch('pipeline.core.construct_portfolio', return_value=portfolio), \
-         patch('pipeline.core.ENSEMBLE_AVAILABLE', False):
+         patch('pipeline.core.ENSEMBLE_AVAILABLE', False), \
+         patch('pipeline.core.IC_TRACKER_AVAILABLE', False):
 
-        result = run_pipeline(use_ensemble=False, verbose=False)
+        result = run_pipeline(use_ensemble=False, verbose=False, track_steps=False)
 
     assert len(result.portfolio) == 2
     assert result.portfolio['Weight'].abs().sum() == pytest.approx(1.0)
@@ -77,15 +78,17 @@ def test_run_pipeline_with_ohlcv_override(mock_pipeline_data):
          patch('pipeline.core.get_fundamentals', return_value=fundamentals), \
          patch('pipeline.core.get_safe_universe', return_value=['AAPL', 'MSFT']), \
          patch('pipeline.core.get_historical_ohlcv') as mock_fetch, \
-         patch('pipeline.core.KronosAlphaGenerator', return_value=mock_gen), \
+         patch('pipeline.core.get_kronos_generator', return_value=mock_gen), \
          patch('pipeline.core.construct_portfolio', return_value=portfolio), \
-         patch('pipeline.core.ENSEMBLE_AVAILABLE', False):
+         patch('pipeline.core.ENSEMBLE_AVAILABLE', False), \
+         patch('pipeline.core.IC_TRACKER_AVAILABLE', False):
 
         result = run_pipeline(
             ohlcv_override=ohlcv,
             as_of_date='2024-06-01',
             use_ensemble=False,
             verbose=False,
+            track_steps=False,
         )
 
     mock_fetch.assert_not_called()
