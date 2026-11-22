@@ -36,6 +36,9 @@ def _seed_for(ticker: str, as_of_date: Optional[str], sample_idx: int) -> int:
     return int(hashlib.md5(key.encode()).hexdigest()[:8], 16)
 
 
+SUPPORTED_MODEL_SIZES = {"small", "base"}
+
+
 class KronosAlphaGenerator:
     def __init__(
         self,
@@ -55,6 +58,12 @@ class KronosAlphaGenerator:
 
         logger.info("Kronos mounting to %s", self.device)
 
+        if model_size not in SUPPORTED_MODEL_SIZES:
+            # mini needs Kronos-Tokenizer-2k; large is not released.
+            raise ValueError(
+                f"Unsupported Kronos model size {model_size!r}; use one of "
+                f"{sorted(SUPPORTED_MODEL_SIZES)} (check MODEL_SIZE in .env)"
+            )
         self.model_size = model_size
         self.max_context = max_context
         self.predictor = None

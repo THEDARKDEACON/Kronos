@@ -41,6 +41,9 @@ except ImportError:
     ENSEMBLE_AVAILABLE = False
 
 
+BLEND_MIN_OHLCV_COVERAGE = 0.90
+
+
 @dataclass
 class PipelineResult:
     portfolio: pd.DataFrame
@@ -130,7 +133,26 @@ def run_pipeline(
     """
     cfg = _load_cfg()
     model_size = model_size or cfg.get("model_size") or os.getenv("MODEL_SIZE", "small")
+    signal_mode = os.getenv("SIGNAL_MODE", cfg.get("signal", {}).get("mode", "kronos")).lower()
+    blend_mode = signal_mode == "kronos_momentum_blend"
+    if blend_mode and use_ensemble:
+        # The frozen blend was evaluated without FinBERT; keep the traded signal
+        # identical to what was tested.
+        logger.info("signal.mode=kronos_momentum_blend: FinBERT ensemble disabled")
+        use_ensemble = False
     lookback_days = int(cfg.get("lookback_days", lookback_days))
+    horizon_days = int(cfg.get("signal_horizon_days", 5))
+    sample_count = None
+    if blend_mode:
+        from signals.blend import FROZEN_SPEC, frozen_overrides
+        for key, (configured, frozen) in frozen_overrides(cfg, model_size).items():
+            logger.warning(
+                "Frozen blend spec: ignoring %s=%r, using %r (as evaluated)", key, configured, frozen
+            )
+        model_size = FROZEN_SPEC["model_size"]
+        lookback_days = FROZEN_SPEC["lookback_days"]
+        horizon_days = FROZEN_SPEC["horizon_days"]
+        sample_count = FROZEN_SPEC["sample_count"]
 
     if state_context and IC_TRACKER_AVAILABLE:
         set_ic_context(state_context)
@@ -181,21 +203,32 @@ def run_pipeline(
     if verbose:
         logger.info("1. Universe: %d tickers", len(universe))
 
-    fundamentals_df = get_fundamentals(universe, as_of_date=as_of_date)
-    if _fundamentals_filter_enabled(as_of_date):
-        safe_tickers = get_safe_universe(fundamentals_df, drop_bottom_pct=0.25)
-    else:
-        safe_tickers = (
-            fundamentals_df.index.tolist()
-            if not fundamentals_df.empty
-            else universe["Ticker"].tolist()
+    if blend_mode:
+        # Evaluated on the full PIT universe with no fundamentals screen. Sectors
+        # (for the optimizer's sector caps) come from the universe snapshot, so no
+        # per-ticker fundamentals calls are needed.
+        fundamentals_df = (
+            universe.set_index("Ticker")[["Sector"]]
+            if "Sector" in universe.columns
+            else pd.DataFrame(index=universe["Ticker"])
         )
-        if verbose:
-            logger.info("2. Fundamentals filter skipped (no PIT vendor) — %d tickers", len(safe_tickers))
+        safe_tickers = universe["Ticker"].tolist()
+    else:
+        fundamentals_df = get_fundamentals(universe, as_of_date=as_of_date)
+        if _fundamentals_filter_enabled(as_of_date):
+            safe_tickers = get_safe_universe(fundamentals_df, drop_bottom_pct=0.25)
+        else:
+            safe_tickers = (
+                fundamentals_df.index.tolist()
+                if not fundamentals_df.empty
+                else universe["Ticker"].tolist()
+            )
+            if verbose:
+                logger.info("2. Fundamentals filter skipped (no PIT vendor) — %d tickers", len(safe_tickers))
 
     if universe_limit:
         safe_tickers = safe_tickers[:universe_limit]
-    if verbose and _fundamentals_filter_enabled(as_of_date):
+    if verbose and _fundamentals_filter_enabled(as_of_date) and not blend_mode:
         logger.info("2. Safe universe: %d tickers", len(safe_tickers))
 
     if ohlcv_override is not None:
@@ -215,6 +248,14 @@ def run_pipeline(
             logger.info("3. OHLCV loaded: %d tickers", len(ohlcv_dict))
     if not ohlcv_dict:
         raise RuntimeError("No OHLCV data fetched — cannot run pipeline")
+    if blend_mode and ohlcv_override is None:
+        coverage = len(ohlcv_dict) / max(len(safe_tickers), 1)
+        if coverage < BLEND_MIN_OHLCV_COVERAGE:
+            # A failing vendor must not silently shrink the traded universe.
+            raise RuntimeError(
+                f"OHLCV coverage {coverage:.0%} ({len(ohlcv_dict)}/{len(safe_tickers)}) "
+                f"< {BLEND_MIN_OHLCV_COVERAGE:.0%}; check DATA_VENDOR and API keys"
+            )
 
     if tracker:
         tracker.complete_step("data_ingestion", f"{len(ohlcv_dict)} tickers · {_vendor_detail()}")
@@ -238,8 +279,15 @@ def run_pipeline(
             logger.warning("IC settlement skipped: %s", exc)
 
     generator = get_kronos_generator(model_size=model_size, max_context=512)
+    if blend_mode:
+        generator.temperature = FROZEN_SPEC["temperature"]
+        generator.top_p = FROZEN_SPEC["top_p"]
     kronos_signals = generator.generate_signals(
-        ohlcv_dict, lookback=lookback_days, as_of_date=as_of_date
+        ohlcv_dict,
+        lookback=lookback_days,
+        as_of_date=as_of_date,
+        pred_len=horizon_days if blend_mode else None,
+        sample_count=sample_count,
     )
     if kronos_signals.empty:
         raise RuntimeError("Kronos produced no signals")
@@ -299,8 +347,10 @@ def run_pipeline(
             save_latest_news(sentiment_fetcher.dashboard_articles(max_articles=30))
         except Exception as exc:
             logger.debug("News dashboard cache skipped: %s", exc)
-    elif verbose:
-        logger.info("5. Skipping ensemble (Kronos-only)")
+    else:
+        # Macro overlay applies whether or not the run is verbose.
+        if verbose:
+            logger.info("5. Skipping ensemble (Kronos-only)")
         ensemble_weights = {"kronos": 1.0, "sentiment": 0.0}
         if ENSEMBLE_AVAILABLE:
             overlay = MacroRiskOverlay()
@@ -309,8 +359,25 @@ def run_pipeline(
             beta_target = targets.beta_target
             macro_regime = targets.primary_regime
 
+    if blend_mode:
+        from signals.blend import kronos_momentum_blend
+        final_signals = kronos_momentum_blend(
+            kronos_signals,
+            ohlcv_dict,
+            as_of_date=as_of_date,
+            horizon_days=horizon_days,
+        )
+        if final_signals.empty:
+            raise RuntimeError("Kronos+momentum blend produced no signals")
+        ensemble_weights = {
+            "kronos": FROZEN_SPEC["kronos_weight"],
+            "momentum_12_1": FROZEN_SPEC["momentum_weight"],
+        }
+        if verbose:
+            logger.info("5b. Kronos+momentum blend: %d tickers", len(final_signals))
+
     if tracker:
-        detail = "Kronos α"
+        detail = "Kronos+momentum blend" if blend_mode else "Kronos α"
         if use_ensemble and ENSEMBLE_AVAILABLE:
             detail += " + FinBERT + macro overlay"
         tracker.complete_step("signal_generation", detail)
@@ -390,7 +457,7 @@ def run_pipeline(
         try:
             record_predictions(
                 kronos_signals,
-                final_signals if use_ensemble else None,
+                final_signals if (use_ensemble or blend_mode) else None,
                 sentiment_signals=sentiment_df,
                 as_of_date=as_of_date,
             )

@@ -3,6 +3,14 @@
 signal_horizon_days: 5          # business days; Kronos pred_len, IC settlement, rebalance cadence
 kronos_train_cutoff: "2024-06-01"  # periods before this are labeled in-sample for foundation model
 model_size: small
+
+signal:
+  # kronos | kronos_momentum_blend
+  # The blend is FROZEN (signals/blend.py FROZEN_SPEC) from the 2026-11-22
+  # out-of-sample eval (state/experiments/kronos_oos_eval.md). It disables the
+  # FinBERT ensemble and the fundamentals screen so the traded signal matches
+  # what was tested. Do not tune during paper trading.
+  mode: kronos_momentum_blend
 lookback_days: 400
 sample_count: 10
 temperature: 1.0

@@ -1,0 +1,290 @@
+"""Tests for turnover limiting, rebalance scheduling and the frozen blend."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from risk.pre_trade import PreTradeLimits, _split_turnover, check_pre_trade, limit_turnover
+
+
+# --- Turnover limiting -------------------------------------------------------
+
+def _turnover(a, b):
+    return sum(abs(a.get(s, 0.0) - b.get(s, 0.0)) for s in set(a) | set(b))
+
+
+def test_build_from_cash_is_scaled_not_blocked():
+    target = {f"T{i}": 0.025 for i in range(40)}  # 100% gross
+    out, frac = limit_turnover(target, {}, 0.5)
+    assert frac == pytest.approx(0.5)
+    assert sum(out.values()) == pytest.approx(0.5)
+    limits = PreTradeLimits(require_market_open=False)
+    assert check_pre_trade(out, current_weights={}, equity=10_000, limits=limits).ok
+
+
+def test_full_liquidation_always_allowed():
+    current = {f"T{i}": 0.025 for i in range(40)}
+    out, frac = limit_turnover({}, current, 0.5)
+    assert out == {}
+    assert frac == 1.0
+    limits = PreTradeLimits(require_market_open=False)
+    res = check_pre_trade(out, current_weights=current, equity=10_000, limits=limits)
+    assert res.ok, res.reasons
+
+
+def test_reductions_executed_in_full_adds_scaled():
+    current = {"A": 0.05, "B": 0.05}
+    target = {"A": 0.0, "B": 0.02, "C": 0.05, "D": 0.05}
+    out, frac = limit_turnover(target, current, 0.05)
+    assert out.get("A", 0.0) == 0.0          # exit done
+    assert out["B"] == pytest.approx(0.02)   # trim done
+    assert frac == pytest.approx(0.5)
+    assert out["C"] == pytest.approx(0.025) and out["D"] == pytest.approx(0.025)
+    _, adding = _split_turnover(out, current)
+    assert adding == pytest.approx(0.05)
+
+
+def test_sign_flip_counts_close_as_reduction():
+    reducing, adding = _split_turnover({"A": -0.02}, {"A": 0.03})
+    assert reducing == pytest.approx(0.03)
+    assert adding == pytest.approx(0.02)
+
+
+def test_within_limit_returns_target_unchanged():
+    target = {"A": 0.04, "B": 0.03}
+    current = {"A": 0.03, "B": 0.03}
+    out, frac = limit_turnover(target, current, 0.5)
+    assert out == target and frac == 1.0
+
+
+# --- Rebalance scheduling ----------------------------------------------------
+
+@pytest.fixture
+def prod():
+    pytest.importorskip("pandas_market_calendars")
+    import scripts.run_production as prod
+    return prod
+
+
+@pytest.mark.parametrize(
+    "freq, day, expected",
+    [
+        ("weekly", "2026-05-25", False),   # Memorial Day (Monday holiday)
+        ("weekly", "2026-05-26", True),    # first session that week
+        ("weekly", "2026-05-27", False),
+        ("weekly", "2026-06-01", True),    # ordinary Monday
+        ("monthly", "2026-01-01", False),  # New Year's Day
+        ("monthly", "2026-01-02", True),   # first session of January
+        ("monthly", "2026-08-03", True),   # Aug 1-2 2026 is a weekend
+        ("monthly", "2026-08-04", False),
+        ("daily", "2026-11-26", False),    # Thanksgiving
+        ("daily", "2026-11-27", True),
+    ],
+)
+def test_is_rebalance_day(prod, freq, day, expected):
+    assert prod._is_rebalance_day(freq, pd.Timestamp(day)) is expected
+
+
+def test_scheduled_run_survives_pipeline_error(prod, monkeypatch):
+    monkeypatch.setattr(prod, "_is_rebalance_day", lambda freq: True)
+
+    def boom():
+        raise RuntimeError("pipeline failed")
+
+    monkeypatch.setattr(prod, "run_once", boom)
+    prod._scheduled_run("weekly")  # must not raise, or the scheduler dies
+
+
+# --- Frozen blend ------------------------------------------------------------
+
+def _ohlcv(n_names=30, n_days=300, seed=0):
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range("2025-01-01", periods=n_days)
+    out = {}
+    for i in range(n_names):
+        drift = (i - n_names / 2) * 2e-4
+        close = 100 * np.exp(np.cumsum(drift + 0.01 * rng.standard_normal(n_days)))
+        out[f"T{i:02d}"] = pd.DataFrame({"timestamps": dates, "close": close})
+    return out
+
+
+def test_blend_matches_evaluated_spec():
+    from signals.baselines import momentum_12_1
+    from signals.blend import kronos_momentum_blend
+
+    ohlcv = _ohlcv()
+    rng = np.random.default_rng(1)
+    names = sorted(ohlcv)
+    kronos = pd.DataFrame(
+        {"Score": rng.standard_normal(len(names)), "Predicted_Return": rng.standard_normal(len(names)) * 0.01},
+        index=names,
+    )
+    out = kronos_momentum_blend(kronos, ohlcv)
+
+    # Same construction as state/experiments/kronos_oos/blend.py
+    mom = momentum_12_1(ohlcv)
+    expected = kronos["Score"].rank(pct=True) + mom.rank(pct=True)
+    assert out["Score"].rank().equals(expected.reindex(out.index).rank())
+
+    # Expected return follows the blend ordering and is small (IC-scaled).
+    assert np.sign(out["Predicted_Return"]).equals(np.sign(out["Blend_Z"]))
+    assert out["Predicted_Return"].abs().max() < 0.05
+
+
+def test_blend_drops_names_without_momentum_history():
+    from signals.blend import kronos_momentum_blend
+
+    ohlcv = _ohlcv()
+    ohlcv["NEW"] = ohlcv["T00"].tail(100).copy()  # IPO: < 1 year of history
+    names = sorted(ohlcv)
+    kronos = pd.DataFrame({"Score": np.arange(len(names), dtype=float), "Predicted_Return": 0.0}, index=names)
+    out = kronos_momentum_blend(kronos, ohlcv)
+    assert "NEW" not in out.index
+    assert len(out) == len(names) - 1
+
+
+# --- Pipeline wiring ---------------------------------------------------------
+
+def test_pipeline_blend_mode_wiring(monkeypatch):
+    """Blend mode: no fundamentals screen, no FinBERT, optimizer gets blend scores."""
+    from unittest.mock import MagicMock, patch
+
+    from pipeline.core import run_pipeline
+
+    monkeypatch.setenv("SIGNAL_MODE", "kronos_momentum_blend")
+    ohlcv = _ohlcv(n_names=30, n_days=300)
+    names = sorted(ohlcv)
+    universe = pd.DataFrame({"Ticker": names, "Sector": "Tech"})
+    fundamentals = pd.DataFrame({"Sector": "Tech"}, index=names[:10])  # screen would cut to 10
+    kronos = pd.DataFrame(
+        {"Score": np.linspace(1, -1, len(names)), "Predicted_Return": np.linspace(0.02, -0.02, len(names))},
+        index=names,
+    )
+    gen = MagicMock()
+    gen.generate_signals.return_value = kronos
+    captured = {}
+
+    def fake_construct(**kwargs):
+        captured.update(kwargs)
+        return pd.DataFrame({"Weight": [0.5, 0.5]}, index=names[:2])
+
+    news = MagicMock()
+    with patch("pipeline.core.get_universe", return_value=universe), \
+         patch("pipeline.core.get_fundamentals", return_value=fundamentals) as fetch_fund, \
+         patch("pipeline.core.get_safe_universe") as screen, \
+         patch("pipeline.core.get_historical_ohlcv", return_value=ohlcv), \
+         patch("pipeline.core.get_kronos_generator", return_value=gen), \
+         patch("pipeline.core.construct_portfolio", side_effect=fake_construct), \
+         patch("pipeline.core.NewsSentimentFetcher", news, create=True), \
+         patch("pipeline.core.ENSEMBLE_AVAILABLE", False), \
+         patch("pipeline.core.IC_TRACKER_AVAILABLE", False):
+        result = run_pipeline(use_ensemble=True, verbose=False, track_steps=False)
+
+    screen.assert_not_called()
+    news.assert_not_called()
+    fetch_fund.assert_not_called()  # sectors come from the universe snapshot
+    assert len(result.safe_tickers) == len(names)
+    sig = captured["signals_df"]
+    assert {"Score", "Predicted_Return", "Kronos_Score", "Momentum_12_1"} <= set(sig.columns)
+    assert result.ensemble_weights == {"kronos": 0.5, "momentum_12_1": 0.5}
+
+
+def test_kronos_only_applies_macro_overlay_when_not_verbose(monkeypatch):
+    """Regression: the Kronos-only branch used to be `elif verbose:`."""
+    from unittest.mock import MagicMock, patch
+
+    from pipeline.core import run_pipeline
+
+    ohlcv = _ohlcv(n_names=5, n_days=120)
+    names = sorted(ohlcv)
+    gen = MagicMock()
+    gen.generate_signals.return_value = pd.DataFrame({"Predicted_Return": 0.01}, index=names)
+    overlay = MagicMock()
+    overlay.return_value.get_targets.return_value = MagicMock(
+        gross_target=0.4, beta_target=0.9, primary_regime="recession"
+    )
+    regime = MagicMock()
+    regime.return_value.get_risk_adjustment_factors.return_value = {"exposure_multiplier": 1.0}
+    regime.return_value.should_halt_trading.return_value = (False, "")
+    with patch("pipeline.core.get_universe", return_value=pd.DataFrame({"Ticker": names})), \
+         patch("pipeline.core.get_fundamentals", return_value=pd.DataFrame()), \
+         patch("pipeline.core.get_historical_ohlcv", return_value=ohlcv), \
+         patch("pipeline.core.get_kronos_generator", return_value=gen), \
+         patch("pipeline.core.construct_portfolio", return_value=pd.DataFrame({"Weight": [0.4]}, index=names[:1])), \
+         patch("pipeline.core.MacroRiskOverlay", overlay, create=True), \
+         patch("pipeline.core.UnifiedRegimeDetector", regime, create=True), \
+         patch("pipeline.core.ENSEMBLE_AVAILABLE", True), \
+         patch("pipeline.core.IC_TRACKER_AVAILABLE", False):
+        result = run_pipeline(use_ensemble=False, verbose=False, track_steps=False)
+
+    assert result.macro_regime == "recession"
+    assert result.gross_target == pytest.approx(0.4)
+
+
+def test_pipeline_blend_fails_closed_on_low_ohlcv_coverage(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    from pipeline.core import run_pipeline
+
+    monkeypatch.setenv("SIGNAL_MODE", "kronos_momentum_blend")
+    ohlcv = _ohlcv(n_names=30, n_days=300)
+    names = sorted(ohlcv) + [f"MISSING{i}" for i in range(10)]  # 30/40 = 75% coverage
+    universe = pd.DataFrame({"Ticker": names, "Sector": "Tech"})
+    gen = MagicMock()
+    with patch("pipeline.core.get_universe", return_value=universe), \
+         patch("pipeline.core.get_historical_ohlcv", return_value=ohlcv), \
+         patch("pipeline.core.get_kronos_generator", return_value=gen), \
+         patch("pipeline.core.ENSEMBLE_AVAILABLE", False), \
+         patch("pipeline.core.IC_TRACKER_AVAILABLE", False):
+        with pytest.raises(RuntimeError, match="OHLCV coverage 75%"):
+            run_pipeline(verbose=False, track_steps=False)
+    gen.generate_signals.assert_not_called()
+
+
+def test_frozen_overrides_report_conflicts():
+    from signals.blend import frozen_overrides
+
+    cfg = {"model_size": "small", "sample_count": 10, "signal_horizon_days": 5,
+           "lookback_days": 400, "temperature": 1.0, "top_p": 0.9,
+           "rebalance": {"frequency": "weekly"}}
+    assert frozen_overrides(cfg) == {}
+    cfg.update(model_size="medium", sample_count="20", rebalance={"frequency": "daily"})
+    out = frozen_overrides(cfg)
+    assert out == {"model_size": ("medium", "small"), "sample_count": ("20", 10),
+                   "rebalance_frequency": ("daily", "weekly")}
+
+
+def test_unsupported_model_size_fails_clearly():
+    pytest.importorskip("torch")
+    from strategy.kronos_alpha import KronosAlphaGenerator
+
+    with pytest.raises(ValueError, match="Unsupported Kronos model size 'medium'"):
+        KronosAlphaGenerator(model_size="medium", device="cpu")
+
+
+def test_blend_mode_forces_frozen_model_inputs(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    from pipeline.core import run_pipeline
+
+    monkeypatch.setenv("SIGNAL_MODE", "kronos_momentum_blend")
+    monkeypatch.setenv("MODEL_SIZE", "base")
+    monkeypatch.setenv("KRONOS_SAMPLE_COUNT", "3")
+    ohlcv = _ohlcv(n_names=30, n_days=300)
+    names = sorted(ohlcv)
+    gen = MagicMock()
+    gen.generate_signals.return_value = pd.DataFrame(
+        {"Score": np.linspace(1, -1, len(names)), "Predicted_Return": 0.0}, index=names
+    )
+    with patch("pipeline.core.get_universe", return_value=pd.DataFrame({"Ticker": names, "Sector": "Tech"})), \
+         patch("pipeline.core.get_historical_ohlcv", return_value=ohlcv), \
+         patch("pipeline.core.get_kronos_generator", return_value=gen) as factory, \
+         patch("pipeline.core.construct_portfolio", return_value=pd.DataFrame({"Weight": [1.0]}, index=names[:1])), \
+         patch("pipeline.core.ENSEMBLE_AVAILABLE", False), \
+         patch("pipeline.core.IC_TRACKER_AVAILABLE", False):
+        run_pipeline(verbose=False, track_steps=False)
+
+    assert factory.call_args.kwargs["model_size"] == "small"
+    kw = gen.generate_signals.call_args.kwargs
+    assert kw["sample_count"] == 10 and kw["pred_len"] == 5 and kw["lookback"] == 400
+    assert gen.temperature == 1.0 and gen.top_p == 0.9
