@@ -96,7 +96,7 @@ def test_save_snapshot_trading_status(isolated_cache, monkeypatch):
 
     assert snap["trading_status"] == "active"
     assert snap["regime"]["vix"] == 18.2
-    assert SNAPSHOT_PATH.exists()
+    assert (isolated_cache / "latest_snapshot.json").exists()
 
 
 def test_append_audit(isolated_cache):
