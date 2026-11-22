@@ -93,4 +93,11 @@ Every test run on this data, including before this document:
 | 2026-11-22 | Kronos residual IC after baselines | +0.012 to +0.014 (t ≈ 1.4–1.6) |
 | 2026-11-22 | 50/50 Kronos Score + momentum blend | +0.029 (t 2.27) |
 | 2026-11-22 | IC persistence and trailing-8w switching | AC ≈ 0; switching −0.016 |
-| _next_ | H1, H2, secondary family | |
+| 2026-11-22 | H1: spread vs VIX (128 wk) | slope −0.016/SD, t −0.59, p 0.72 — not supported |
+| 2026-11-22 | H2: momentum IC vs VIX (752 wk, 2010–2024) | slope +0.004/SD, t +0.50, p 0.69 — not supported |
+| 2026-11-22 | Secondary family (19 tests) | none significant after Holm (min raw p 0.083) |
+| | **Decision** | Stop macro-controller line; keep static blend; next: FinBERT (stage 3) |
+
+Results: `state/experiments/macro_control/report.md` (`python -m research.macro_control test`).
+Survivorship: 570 of 768 long-window tickers have yfinance history (341 names/week in 2010
+rising to 482 in 2024).
