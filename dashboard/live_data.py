@@ -11,7 +11,7 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
-CACHE_DIR = Path("./data/cache")
+from config.paths import CACHE_DIR
 EQUITY_HISTORY_PATH = CACHE_DIR / "equity_history.json"
 
 

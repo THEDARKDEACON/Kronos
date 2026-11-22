@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parent.parent
-CACHE_DIR = ROOT / "data" / "cache"
-AUDIT_DIR = ROOT / "data" / "audit"
+from config.paths import AUDIT_DIR, CACHE_DIR  # single state root (KRONOS_STATE_DIR)
 EXPERIMENTS_DIR = ROOT / "experiments"
 RESEARCH_DIR = ROOT / "research"
 

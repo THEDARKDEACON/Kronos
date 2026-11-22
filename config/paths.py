@@ -18,11 +18,12 @@ SIGNALS_PANEL_DIR = STATE_DIR / "signals" / "panel"
 ARCHIVE_DIR = STATE_DIR / "archive"
 RUNS_DIR = STATE_DIR / "runs"
 EXPERIMENTS_DIR = STATE_DIR / "experiments"
+AUDIT_DIR = STATE_DIR / "audit"
 
 
 def ensure_state_dirs() -> None:
     """Create standard state subdirectories if missing."""
-    for d in (CACHE_DIR, IC_DIR, SIGNALS_PANEL_DIR, ARCHIVE_DIR, RUNS_DIR, EXPERIMENTS_DIR):
+    for d in (CACHE_DIR, IC_DIR, SIGNALS_PANEL_DIR, ARCHIVE_DIR, RUNS_DIR, EXPERIMENTS_DIR, AUDIT_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

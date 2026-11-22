@@ -22,8 +22,29 @@ def _isolate_state_dir(tmp_path, monkeypatch):
         monkeypatch.setattr(paths, "ARCHIVE_DIR", state / "archive")
         monkeypatch.setattr(paths, "RUNS_DIR", state / "runs")
         monkeypatch.setattr(paths, "EXPERIMENTS_DIR", state / "experiments")
+        monkeypatch.setattr(paths, "AUDIT_DIR", state / "audit")
     except Exception:
         pass
+    # Modules that copied paths at import time would otherwise write to the
+    # real state/ (halt state, audit log, kill switch).
+    cache = state / "cache"
+    try:
+        import dashboard.state as ds
+        monkeypatch.setattr(ds, "CACHE_DIR", cache)
+        monkeypatch.setattr(ds, "AUDIT_DIR", state / "audit")
+        for name in ("MANIFEST_PATH", "PIPELINE_STATUS_PATH", "SNAPSHOT_PATH",
+                     "HALT_STATE_PATH", "ENSEMBLE_WEIGHTS_PATH", "LATEST_NEWS_PATH"):
+            monkeypatch.setattr(ds, name, cache / getattr(ds, name).name)
+    except Exception:
+        pass
+    try:
+        import risk.pre_trade as pt
+        monkeypatch.setattr(pt, "KILL_SWITCH_FILE", state / "KILL_SWITCH")
+    except Exception:
+        pass
+    # Existing pipeline tests exercise the Kronos/ensemble path with short
+    # synthetic histories; blend-mode tests opt in explicitly.
+    monkeypatch.setenv("SIGNAL_MODE", "kronos")
     try:
         from config.loader import clear_config_cache
         clear_config_cache()

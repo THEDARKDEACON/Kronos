@@ -22,7 +22,7 @@ How it works:
     2. Fetches the historical changes table from Wikipedia (date_added, date_removed).
     3. For each year, reconstructs the constituent set by starting with today's
        list and rolling back additions/removals chronologically.
-    # Saves one parquet per year to data/cache/sp500_universe_<YYYY>-01-01.parquet.
+    # Saves one parquet per year to $KRONOS_STATE_DIR/cache/sp500_universe_<YYYY>-01-01.parquet.
     # Monthly backtest steps use the nearest on-or-before snapshot via get_universe().
 
 Limitations:
@@ -44,7 +44,7 @@ import requests
 # Ensure repo root is on path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-CACHE_DIR = Path(__file__).resolve().parent.parent / "data" / "cache"
+from config.paths import CACHE_DIR
 WIKI_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
 HEADERS = {'User-Agent': 'KronosQuant/1.0 (research)'}
 

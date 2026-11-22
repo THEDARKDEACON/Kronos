@@ -9,6 +9,8 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from config.paths import CACHE_DIR
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -199,9 +201,9 @@ def build_live_payload() -> Dict[str, Any]:
         "backtest_available": load_backtest_results() is not None,
         "data_freshness": {
             "snapshot": _file_age_iso(SNAPSHOT_PATH),
-            "positions": _file_age_iso(ROOT / "data/cache/latest_positions.parquet"),
-            "signals": _file_age_iso(ROOT / "data/cache/latest_signals.parquet"),
-            "equity": _file_age_iso(ROOT / "data/cache/equity_history.json"),
+            "positions": _file_age_iso(CACHE_DIR / "latest_positions.parquet"),
+            "signals": _file_age_iso(CACHE_DIR / "latest_signals.parquet"),
+            "equity": _file_age_iso(CACHE_DIR / "equity_history.json"),
         },
         "stream_ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     })

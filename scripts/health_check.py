@@ -190,7 +190,7 @@ class HealthChecker:
         try:
             import pandas as pd
 
-            cache_dir = Path("./data/cache")
+            from config.paths import CACHE_DIR as cache_dir
             cache_dir.mkdir(parents=True, exist_ok=True)
 
             test_file = cache_dir / "health_check_test.parquet"

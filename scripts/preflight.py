@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
-CACHE_DIR = ROOT / "data" / "cache"
+from config.paths import CACHE_DIR
 LOG_DIR = ROOT / "logs"
 
 
