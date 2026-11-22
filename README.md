@@ -60,6 +60,10 @@ Key flows after the remediation:
    rank IC, deciles, bootstrap CI, deflated Sharpe vs baselines (momentum / reversal / low-vol).
 3. **Portfolio** — long-only, vol-targeted, beta-banded construction in `portfolio/optimizer.py`
    (macro is a **risk overlay**, FinBERT defaults to **filter** mode).
+   The traded signal is a **frozen 50/50 rank blend of Kronos and 12-1 momentum**
+   (`signal.mode` in `config/strategy.yaml`, spec in `signals/blend.py`); Kronos alone
+   failed the research gate out of sample. The blend is on probation until the paper
+   gate passes. Re-run the evaluation with `python -m research.oos_eval {prices,signals,eval}`.
 4. **Production** — `python scripts/run_production.py` schedules in `America/New_York`,
    runs pre-trade gates + drawdown ladder, executes sells-before-buys on Alpaca.
 
@@ -271,8 +275,9 @@ KRONOS_MODE=dry python3 scripts/run_production.py --once
 python3 scripts/build_pit_universe.py --start-year 2015 --end-year 2024
 python3 simulator/backtest.py --start 2020-01-01 --end 2024-01-01 --universe 20
 
-# Dashboard
-streamlit run dashboard/app.py
+# Dashboard (API on 127.0.0.1:8000, UI on :5173)
+python3 scripts/run_dashboard_api.py
+python3 scripts/run_dashboard_ui.py
 ```
 
 ### Modes
@@ -289,7 +294,10 @@ streamlit run dashboard/app.py
 |----------|-------------|
 | `KRONOS_MODE` | `dry`, `paper`, or `live` |
 | `MODEL_SIZE` | `small`, `base`, or `large` |
-| `USE_ENSEMBLE` | Kronos + FinBERT + macro (`true`/`false`) |
+| `SIGNAL_MODE` | `kronos_momentum_blend` (default via config) or `kronos` |
+| `USE_ENSEMBLE` | Kronos + FinBERT + macro (`true`/`false`); ignored in blend mode |
+| `RUN_ON_START` | Run once when the scheduler starts (default off; restarts never trade) |
+| `DASHBOARD_API_KEY` | Required for halt/resume; the API refuses controls when unset |
 | `USE_KELLY` | Kelly criterion in optimizer |
 | `LONG_ONLY` | Drop shorts, renormalize longs (recommended for paper) |
 | `UNIVERSE_LIMIT` | Cap tickers after fundamental filter |
@@ -350,12 +358,16 @@ Three screens: **Live Pipeline**, **Backtest Results**, **Research Analysis**.
 
 | File | Contents |
 |------|----------|
-| `data/cache/run_manifest.json` | Run ID, config hash, git commit, vendor |
-| `data/cache/pipeline_status.json` | Live stepper for Figma sidebar |
-| `data/cache/latest_snapshot.json` | KPIs, regime, trading_status, provenance |
-| `data/cache/ensemble_weights.json` | Adaptive ensemble weights |
-| `data/cache/halt_state.json` | Manual halt latch |
-| `data/audit/audit.jsonl` | Append-only operator audit log |
+| `state/cache/run_manifest.json` | Run ID, config hash, git commit, vendor |
+| `state/cache/pipeline_status.json` | Live stepper for Figma sidebar |
+| `state/cache/latest_snapshot.json` | KPIs, regime, trading_status, provenance |
+| `state/cache/ensemble_weights.json` | Signal weights (blend: kronos / momentum) |
+| `state/cache/halt_state.json` | Manual halt latch |
+| `state/cache/equity_history.json` | Equity peak for the drawdown ladder |
+| `state/KILL_SWITCH` | Create this file to block all execution |
+| `state/audit/audit.jsonl` | Append-only operator audit log |
+
+All paths are under `KRONOS_STATE_DIR` (default `./state`).
 
 ### Ops Scripts
 
@@ -373,7 +385,7 @@ Portfolio construction in `optim/portfolio.py` uses **CVXPY + OSQP**:
 
 - Market-neutral long/short (or **long-only** when `LONG_ONLY=true`)
 - Sector gross caps, ADV liquidity limits, optional Kelly criterion
-- Turnover penalty when `prev_weights` are available (loaded from `data/cache/latest_positions.parquet` in production)
+- Turnover penalty against `prev_weights`: the broker's actual holdings in paper/live, the last saved target in dry mode
 - Regime-based `exposure_multiplier` from `risk/regime_detector.py`
 
 ```python

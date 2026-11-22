@@ -22,26 +22,48 @@ KRONOS_MODE=dry python scripts/run_production.py --once
 python scripts/run_dashboard_api.py   # :8000
 python scripts/run_dashboard_ui.py    # Vite :5173
 
-# 6. Docker (TZ=America/New_York, state volume)
-docker compose up -d
-# Mount KRONOS_STATE_DIR=/app/state
+# 6. Docker (TZ=America/New_York; ./state is mounted at /app/state)
+docker compose up -d                      # runner only
+docker compose --profile full up -d       # + dashboard API on 127.0.0.1:8000
 ```
+
+### Operating notes
+
+- **Schedule:** fires at `rebalance.time_et` on the first NYSE session of each
+  day/week/month (holidays shift the run forward). Restarts never trade; set
+  `RUN_ON_START=1` to force one run at startup.
+- **Turnover:** exits and trims always execute. Exposure-adding trades are scaled to
+  `PreTradeLimits.max_daily_turnover` (50%), so a build from cash takes ~2 rebalances.
+- **Kill switch:** `touch state/KILL_SWITCH` blocks all execution (the file lives on
+  the host because `./state` is mounted).
+- **Drawdown ladder:** at -10% gross is halved; at -15% the book is **sold to cash**
+  and stays flat until you reset `peak` in `state/cache/equity_history.json`.
+- **Dashboard controls** need `DASHBOARD_API_KEY`; without it halt/resume return 503.
+- **Frozen blend** (`signal.mode: kronos_momentum_blend`): Kronos-small, 10 samples,
+  T=1.0, top_p=0.9, 5-day horizon, 400-day lookback, weekly rebalance. These override
+  `MODEL_SIZE`, `KRONOS_SAMPLE_COUNT`, `SIGNAL_HORIZON_DAYS`, `LOOKBACK_DAYS` and
+  `REBALANCE_FREQUENCY` (a warning is logged). No fundamentals calls are made; the run
+  aborts if prices are missing for more than 10% of the universe.
+- **Data vendor:** the blend was evaluated on yfinance (split- and dividend-adjusted).
+  Use `DATA_VENDOR=yfinance` for the paper test; Polygon's `adjusted=true` is
+  split-only, and `auto` picks Polygon whenever a key is present.
 
 Research loop:
 
 ```bash
-python scripts/build_signal_panel.py --start 2024-07-01 --universe 50 --signals kronos,macro
-python -m research.evaluate --signal-panel ... --return-panel ... --name kronos
+# Out-of-sample eval of Kronos, the frozen blend and baselines (PIT S&P 500, weekly)
+python -m research.oos_eval prices
+python -m research.oos_eval signals   # GPU recommended, ~5 h for 128 weeks on an RTX 3050
+python -m research.oos_eval eval      # writes state/experiments/kronos_oos_eval.md
 # Gates: config/go_live.yaml
 ```
 
-## Legacy Quick Start (monitoring stack)
+## Monitoring stack (optional)
 
 ```bash
-docker-compose up -d
-curl http://localhost:8501  # Streamlit archived — prefer dashboard-ui
-curl http://localhost:9090  # Prometheus
-curl http://localhost:3000  # Grafana (admin/admin)
+GRAFANA_PASSWORD=... docker compose --profile monitoring up -d
+curl http://127.0.0.1:9090  # Prometheus
+curl http://127.0.0.1:3000  # Grafana
 ```
 
 ## Deployment Architecture
