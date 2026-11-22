@@ -1,5 +1,5 @@
 # Kronos Quant Pipeline - Production Dockerfile
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
@@ -19,13 +19,11 @@ RUN apt-get update && apt-get install -y \
 
 WORKDIR /app
 
-COPY requirements-slim.txt requirements.txt requirements.lock ./
+# requirements.lock is not a real lock (unpinned torch/numpy/pandas), so the
+# image installs the slim set directly. Pin versions there for reproducible builds.
+COPY requirements-slim.txt ./
 RUN pip install --no-cache-dir --upgrade pip && \
-    if [ -f requirements.lock ] && grep -qv '^#' requirements.lock | head -1 | grep -q '=='; then \
-      pip install --no-cache-dir -r requirements.lock; \
-    else \
-      pip install --no-cache-dir -r requirements-slim.txt; \
-    fi
+    pip install --no-cache-dir -r requirements-slim.txt
 
 COPY . .
 

@@ -1,0 +1,32 @@
+# Secrets: supplied at runtime via env_file, never baked into the image
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+config/alpaca_fix.cfg
+
+# Runtime state and caches (mounted as volumes)
+state/
+data/cache/
+data/audit/
+cache/
+logs/
+experiments/
+mlruns/
+
+# Not needed in the production image
+.git/
+archive/
+dashboard-ui/
+finetune/
+finetune_csv/
+figures/
+models/hf_cache/
+**/__pycache__/
+.pytest_cache/
+.venv/
+venv/
+.cursor/
+.vscode/
+.idea/
