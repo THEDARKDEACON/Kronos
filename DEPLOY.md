@@ -39,6 +39,11 @@ docker compose --profile full up -d       # + dashboard API on 127.0.0.1:8000
 - **Drawdown ladder:** at -10% gross is halved; at -15% the book is **sold to cash**
   and stays flat until you reset `peak` in `state/cache/equity_history.json`.
 - **Dashboard controls** need `DASHBOARD_API_KEY`; without it halt/resume return 503.
+- **4-week target refresh** (stage 5 decision): the pipeline still runs weekly (signals,
+  live IC, risk checks), but the target portfolio is refreshed only every 4th week from
+  `refresh_anchor` (2026-11-30). Other weeks finish moving toward the standing target
+  (`state/cache/standing_target.json`) or de-risk; a target older than 4 weeks + 3 days is
+  refreshed on the next run.
 - **Frozen blend** (`signal.mode: kronos_momentum_blend`): Kronos-small, 10 samples,
   T=1.0, top_p=0.9, 5-day horizon, 400-day lookback, weekly rebalance. These override
   `MODEL_SIZE`, `KRONOS_SAMPLE_COUNT`, `SIGNAL_HORIZON_DAYS`, `LOOKBACK_DAYS` and

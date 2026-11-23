@@ -219,5 +219,14 @@ Results: `state/experiments/macro_control/report.md` (`python -m research.macro_
 
 FinBERT results: `state/experiments/finbert/report.md` (`python -m research.finbert_study test`);
 52,819 8-K filings (39,890 earnings releases), 99% scored from the EX-99 press release.
+
+| 2026-11-23 | H5: Kronos Pred_Std adds to historical vol (128 wk) | coef +0.059, t +9.62 — **supported** (also vs EWMA, t +9.99) |
+| 2026-11-23 | H6: Kronos alone more accurate than historical vol (QLIKE, 102 wk) | Kronos 1.80 vs HIST 0.89; t −6.08 — not supported; 50/50 combo also worse than HIST |
+| 2026-11-23 | H7: blend IC at 21 days (125 wk) | +0.031, t +1.76, p 0.039 — **supported**; IC ≈ 0.03 at 5/10/15/21 days |
+| 2026-11-23 | Weekly vs 4-weekly rebalance, net excess p.a. | 5 bps: +4.61% vs +4.78%; 10 bps: +3.00% vs +4.15% |
+| | **Decision (stage 5)** | Refresh the frozen blend's target every 4 weeks (pipeline and live IC stay weekly) |
+
+Stages 4–5: `state/experiments/stages_4_6/stage4_vol.md`, `stage5_decay.md`; identical results under
+system Python (pandas 2.2.2) and the repo .venv (pandas 3.1.1).
 Survivorship: 570 of 768 long-window tickers have yfinance history (341 names/week in 2010
 rising to 482 in 2024).

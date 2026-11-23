@@ -71,6 +71,7 @@ from risk.pre_trade import (
 )
 
 LATEST_POSITIONS = CACHE_DIR / "latest_positions.parquet"
+STANDING_TARGET = CACHE_DIR / "standing_target.json"
 EQUITY_HISTORY = CACHE_DIR / "equity_history.json"
 
 
@@ -279,12 +280,71 @@ def _save_state(result, execution_report=None, *, run_id: str) -> None:
     logger.info("Saved state at %s (run_id=%s)", timestamp, run_id)
 
 
+def _is_target_refresh_week(today, anchor: str, every_weeks: int) -> bool:
+    """True when today's week is anchor + k * every_weeks weeks (weeks start Monday)."""
+    import pandas as pd
+    today = pd.Timestamp(today).normalize()
+    monday = today - pd.Timedelta(days=today.weekday())
+    a = pd.Timestamp(anchor).normalize()
+    a = a - pd.Timedelta(days=a.weekday())
+    return ((monday - a).days // 7) % every_weeks == 0
+
+
+def _refresh_policy() -> tuple[int, str] | None:
+    """(every_weeks, anchor) when the frozen blend is active with a multi-week refresh."""
+    try:
+        from config.loader import load_strategy_config
+        cfg = load_strategy_config()
+        mode = os.getenv("SIGNAL_MODE", cfg.get("signal", {}).get("mode", "kronos")).lower()
+        if mode != "kronos_momentum_blend":
+            return None
+        from signals.blend import FROZEN_SPEC
+        every = int(FROZEN_SPEC.get("target_refresh_weeks", 1))
+        return (every, FROZEN_SPEC["refresh_anchor"]) if every > 1 else None
+    except Exception as exc:
+        logger.warning("Refresh policy unavailable (%s); refreshing every run", exc)
+        return None
+
+
+def _select_target(result, today=None) -> dict:
+    """
+    Target weights for this run. With a multi-week refresh policy, the pipeline's
+    new target is adopted only on refresh weeks (or when the standing target is
+    missing or stale); other weeks keep trading toward the standing target.
+    """
+    import pandas as pd
+    new_target = portfolio_to_weights(result.portfolio)
+    policy = _refresh_policy()
+    if policy is None:
+        return new_target
+    every, anchor = policy
+    today = pd.Timestamp(today or pd.Timestamp.now(tz="America/New_York").date())
+    standing = None
+    if STANDING_TARGET.exists():
+        try:
+            standing = json.loads(STANDING_TARGET.read_text())
+        except Exception as exc:
+            logger.warning("Unreadable standing target (%s); refreshing", exc)
+    stale = standing is None or (today - pd.Timestamp(standing["set_on"])).days > every * 7 + 3
+    if _is_target_refresh_week(today, anchor, every) or stale:
+        STANDING_TARGET.parent.mkdir(parents=True, exist_ok=True)
+        STANDING_TARGET.write_text(json.dumps({"set_on": str(today.date()), "weights": new_target}))
+        append_audit("target_refresh", {"n": len(new_target), "stale": bool(stale)}, actor="production")
+        logger.info("Target refreshed (%d names; every %d weeks)", len(new_target), every)
+        return new_target
+    logger.info("Off-cycle week: trading toward the standing target set %s", standing["set_on"])
+    return {k: float(v) for k, v in standing["weights"].items()}
+
+
 def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None):
     tracker = get_tracker()
     mode_label = "Alpaca paper" if mode == "paper" else ("Alpaca live" if mode == "live" else "dry")
 
     if tracker:
         tracker.start_step("execution", mode_label)
+
+    # Chosen before the dry/halt exits so the refresh schedule advances in every mode
+    target_weights = _select_target(result)
 
     if mode == "dry":
         logger.info("Dry run — skipping broker execution")
@@ -339,13 +399,11 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
                 f"(equity={equity:.0f} peak={peak:.0f}; reset peak in {EQUITY_HISTORY})"
             )
             append_audit("drawdown_flatten", {"equity": equity, "peak": peak}, actor="production")
-            result.portfolio = result.portfolio.iloc[0:0].copy()
+            target_weights = {}
         elif mult < 1.0:
             logger.warning("Drawdown ladder: scaling targets by %.2f", mult)
-            result.portfolio = result.portfolio.copy()
-            result.portfolio["Weight"] = result.portfolio["Weight"] * mult
+            target_weights = {k: v * mult for k, v in target_weights.items()}
 
-    target_weights = portfolio_to_weights(result.portfolio)
     current_weights = _broker_weights(broker)
     limits = PreTradeLimits(require_market_open=_env_bool("REQUIRE_MARKET_OPEN", True))
 

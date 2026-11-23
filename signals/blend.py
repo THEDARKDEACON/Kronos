@@ -31,7 +31,13 @@ FROZEN_SPEC = {
     "top_p": 0.9,
     "horizon_days": 5,
     "lookback_days": 400,
-    "rebalance_frequency": "weekly",
+    "rebalance_frequency": "weekly",   # pipeline runs (signals, live IC, risk checks)
+    # Stage 5 decision (research/PREREGISTRATION.md): the blend's IC holds to 21
+    # days and a 4-week hold is at least as good net of costs, so the target
+    # portfolio refreshes every 4th week; weeks in between only finish moving
+    # toward it or de-risk.
+    "target_refresh_weeks": 4,
+    "refresh_anchor": "2026-11-30",     # a Monday; refresh weeks are anchor + 4k weeks
     # Blend
     "kronos_column": "Score",
     "kronos_weight": 0.5,

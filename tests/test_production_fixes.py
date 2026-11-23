@@ -360,3 +360,57 @@ def test_live_ic_counts_one_session_per_week_from_start_date():
     assert list(s.values) == [0.01, 0.02, 0.03]
     s2 = weekly_ic_series(df, "ensemble", start_date="2026-11-30")
     assert list(s2.values) == [0.02, 0.03]
+
+
+# --- 4-week target refresh (stage 5 decision) ---------------------------------
+
+def test_target_refresh_weeks():
+    import scripts.run_production as prod
+    anchor = "2026-11-30"  # Monday
+    assert prod._is_target_refresh_week("2026-11-30", anchor, 4)
+    assert prod._is_target_refresh_week("2026-12-01", anchor, 4)      # Tuesday of a refresh week (holiday shift)
+    assert not prod._is_target_refresh_week("2026-12-07", anchor, 4)
+    assert not prod._is_target_refresh_week("2026-12-21", anchor, 4)
+    assert prod._is_target_refresh_week("2026-12-28", anchor, 4)
+    assert prod._is_target_refresh_week("2026-11-02", anchor, 4)      # before the anchor too
+
+
+def test_select_target_keeps_standing_target_off_cycle(tmp_path, monkeypatch):
+    import scripts.run_production as prod
+    monkeypatch.setattr(prod, "STANDING_TARGET", tmp_path / "standing_target.json")
+    monkeypatch.setattr(prod, "_refresh_policy", lambda: (4, "2026-11-30"))
+    monkeypatch.setattr(prod, "append_audit", lambda *a, **k: None)
+
+    def result(weights):
+        return type("R", (), {"portfolio": pd.DataFrame({"Weight": list(weights.values())}, index=list(weights))})()
+
+    # Refresh week: adopt the new target and persist it
+    assert prod._select_target(result({"A": 0.05, "B": 0.05}), today="2026-11-30") == {"A": 0.05, "B": 0.05}
+    # Off-cycle weeks: keep the standing target even though the signal changed
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-07") == {"A": 0.05, "B": 0.05}
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-21") == {"A": 0.05, "B": 0.05}
+    # Next refresh week: adopt the new signal
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-28") == {"C": 0.05}
+
+
+def test_select_target_refreshes_when_stale_or_missing(tmp_path, monkeypatch):
+    import json as _json
+    import scripts.run_production as prod
+    path = tmp_path / "standing_target.json"
+    monkeypatch.setattr(prod, "STANDING_TARGET", path)
+    monkeypatch.setattr(prod, "_refresh_policy", lambda: (4, "2026-11-30"))
+    monkeypatch.setattr(prod, "append_audit", lambda *a, **k: None)
+    r = type("R", (), {"portfolio": pd.DataFrame({"Weight": [0.05]}, index=["NEW"])})()
+    # Missing standing target on an off-cycle week: refresh anyway
+    assert prod._select_target(r, today="2026-12-07") == {"NEW": 0.05}
+    # Standing target older than 4 weeks + 3 days (missed refresh): refresh
+    path.write_text(_json.dumps({"set_on": "2026-10-01", "weights": {"OLD": 0.05}}))
+    assert prod._select_target(r, today="2026-12-07") == {"NEW": 0.05}
+
+
+def test_no_refresh_policy_outside_blend_mode(monkeypatch):
+    import scripts.run_production as prod
+    monkeypatch.setenv("SIGNAL_MODE", "kronos")
+    assert prod._refresh_policy() is None
+    monkeypatch.setenv("SIGNAL_MODE", "kronos_momentum_blend")
+    assert prod._refresh_policy() == (4, "2026-11-30")
