@@ -194,6 +194,33 @@ stage's secondary family. Kronos inputs are the saved OOS signals
   pre-registration; otherwise the release text offers nothing tradable at the
   open for daily data.
 
+## Stage 7: daily rebalancing (pre-registered 2026-11-23, before any daily signal was generated)
+
+Motivation: the production design intended daily rebalancing; stage 5 tested
+only weekly vs 4-weekly.
+
+- Signals: Kronos-small with the frozen settings (10 samples, T 1.0,
+  top_p 0.9, 360-bar context, 5-step paths), generated for every NYSE session
+  2024-06-03..2026-11-13 on the PIT S&P 500, same seeds and batching as the
+  weekly run (Monday outputs must reproduce the saved weekly signals). From each
+  set of paths: `Score5` (mean / std of the 5-day return, the frozen signal) and
+  `Score1` (mean / std of the day-1 return). Momentum 12-1 recomputed daily.
+- Daily blend = 50/50 percentile ranks of `Score5` and momentum.
+- Schemes on the same daily grid, equal-weight top quintile minus the
+  equal-weight universe, next-session close-to-close returns, cost on traded
+  weight: (a) daily rebalance with the daily blend; (b) the adopted 4-week
+  scheme (target refreshed every 20 sessions, 20 staggered starts averaged).
+- **H10 (decision).** Daily rebalancing beats the 4-week scheme net of
+  5 bps per side: mean daily difference (a − b) > 0, one-sided, NW lags 5.
+- **H11.** Kronos's fresh next-day forecast predicts the next session:
+  mean daily rank IC of `Score1` vs the 1-session return > 0, one-sided,
+  NW lags 5.
+- Decision: switch the frozen spec to daily rebalancing only if H10 holds
+  (p < 0.05). If H11 holds but H10 does not, the next-day signal is real but
+  not worth its trading costs in this construction.
+- Secondary (Holm): H10 at 10 bps; daily blend IC vs 1-session return; `Score5`
+  daily IC vs 1-session return; `Score1` IC vs 5-session return.
+
 ## Test log
 
 Every test run on this data, including before this document:
