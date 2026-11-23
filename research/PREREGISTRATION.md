@@ -131,6 +131,69 @@ above ≈ 0.035 are detectable; smaller gains will read as "no difference".
 - If H3 fails: FinBERT on filings does not predict returns here; keep the
   frozen blend and leave FinBERT as a live-collection experiment (NewsAPI).
 
+## Stages 4–6 (pre-registered 2026-11-23, before any of these outcomes was computed)
+
+Common: weekly Monday dates and PIT S&P 500 as above; yfinance auto-adjusted
+prices; Newey-West SEs; one-sided α = 0.05 for primaries; Holm within each
+stage's secondary family. Kronos inputs are the saved OOS signals
+(2024-06-03..2026-11-09, Kronos-small, 10 samples, 5-day paths).
+
+### Stage 4: Kronos as a volatility forecaster
+
+- Target: realized 5-day volatility RV = sqrt(sum of squared daily log
+  returns) over the 5 sessions after the signal close.
+- Forecasts (all for the same 5-day window, known at the signal close):
+  Kronos = `Pred_Std` (std of 5-day returns across the 10 sampled paths);
+  HIST = 60-day daily return std × sqrt(5); EWMA = RiskMetrics λ = 0.94
+  daily variance × 5, square-rooted.
+- **H5 (incremental information).** Each week, cross-sectional OLS of
+  log RV on log HIST and log Kronos; mean weekly coefficient on log Kronos > 0.
+- **H6 (accuracy).** After walk-forward scale calibration (each forecast
+  multiplied by the median RV/forecast ratio over the prior 26 weeks; first 26
+  weeks used only for calibration), Kronos has lower mean weekly QLIKE loss
+  than HIST (QLIKE = RV²/F² − ln(RV²/F²) − 1); one-sided test on the weekly
+  loss difference HIST − Kronos > 0.
+- Secondary: H5 and H6 against EWMA instead of HIST; weekly Spearman
+  correlation of each forecast with RV (Kronos vs HIST difference);
+  50/50 log-average of Kronos and HIST vs HIST alone (QLIKE).
+
+### Stage 5: signal persistence and rebalance frequency
+
+- Signal: the frozen static blend (50/50 percentile ranks of Kronos Score and
+  12-1 momentum); components reported alongside.
+- **H7.** The blend's weekly rank IC against the 21-trading-day forward
+  return is > 0 (NW lags 6, since weekly 21-day windows overlap).
+- Net-of-cost comparison (decision, not a significance test): equal-weight
+  top quintile minus the equal-weight universe, held 1 week (rebalanced weekly)
+  vs held 4 weeks (rebalanced every 4th week, four staggered start weeks
+  averaged), cost 5 bps per side on traded weight (stress: 10 bps).
+- Decision: if H7 holds and the 4-week scheme's net excess at 5 bps is at least
+  the weekly scheme's, switch the frozen spec's rebalance to every 4 weeks
+  before paper trading starts (paper_start_date is still unset); otherwise keep
+  weekly.
+- Secondary: IC at 10 and 15 days; the same comparison at 10 bps.
+
+### Stage 6: earnings releases traded at the next open
+
+- Events: Item 2.02 8-Ks of PIT S&P 500 members, 2010-01..2026-11, with a
+  FinBERT tone (stage 3 scores). Entry session = the first session whose open
+  follows the acceptance time: releases before 09:30 ET → same day; at or after
+  16:00 ET → next session; intraday releases (09:30–16:00) excluded.
+- Return: market-adjusted entry-session open-to-close return (stock minus SPY,
+  same session). Gap: market-adjusted previous close to entry open.
+- **H8.** Tone predicts the open-to-close return: the rank correlation of tone
+  with that return, computed within each calendar quarter, has mean > 0 across
+  quarters (NW lags 1).
+- **H9.** Tone adds beyond the overnight gap: same test on tone ranks
+  residualized on gap ranks within each quarter.
+- Secondary: 5-session hold (open entry to close of the 5th session);
+  2024+ only; tone vs gap by year (FinBERT read over time); a long-only rule
+  buying events whose tone exceeds the prior quarter's 80th percentile,
+  open-to-close adjusted return net of 10 bps round trip, mean > 0.
+- Decision: if H8 and H9 hold, design an event-driven paper strategy in a new
+  pre-registration; otherwise the release text offers nothing tradable at the
+  open for daily data.
+
 ## Test log
 
 Every test run on this data, including before this document:
