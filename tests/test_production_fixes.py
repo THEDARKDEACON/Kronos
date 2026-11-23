@@ -246,12 +246,12 @@ def test_frozen_overrides_report_conflicts():
 
     cfg = {"model_size": "small", "sample_count": 10, "signal_horizon_days": 5,
            "lookback_days": 400, "temperature": 1.0, "top_p": 0.9,
-           "rebalance": {"frequency": "weekly"}}
+           "rebalance": {"frequency": "daily"}}
     assert frozen_overrides(cfg) == {}
-    cfg.update(model_size="medium", sample_count="20", rebalance={"frequency": "daily"})
+    cfg.update(model_size="medium", sample_count="20", rebalance={"frequency": "weekly"})
     out = frozen_overrides(cfg)
     assert out == {"model_size": ("medium", "small"), "sample_count": ("20", 10),
-                   "rebalance_frequency": ("daily", "weekly")}
+                   "rebalance_frequency": ("weekly", "daily")}
 
 
 def test_unsupported_model_size_fails_clearly():
@@ -385,12 +385,15 @@ def test_select_target_keeps_standing_target_off_cycle(tmp_path, monkeypatch):
         return type("R", (), {"portfolio": pd.DataFrame({"Weight": list(weights.values())}, index=list(weights))})()
 
     # Refresh week: adopt the new target and persist it
-    assert prod._select_target(result({"A": 0.05, "B": 0.05}), today="2026-11-30") == {"A": 0.05, "B": 0.05}
+    assert prod._select_target(result({"A": 0.05, "B": 0.05}), today="2026-11-30") == ({"A": 0.05, "B": 0.05}, True, False)
+    # Later days of the same refresh week (daily runs): no re-adoption
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-02") == ({"A": 0.05, "B": 0.05}, False, False)
     # Off-cycle weeks: keep the standing target even though the signal changed
-    assert prod._select_target(result({"C": 0.05}), today="2026-12-07") == {"A": 0.05, "B": 0.05}
-    assert prod._select_target(result({"C": 0.05}), today="2026-12-21") == {"A": 0.05, "B": 0.05}
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-07")[0] == {"A": 0.05, "B": 0.05}
+    prod._mark_target_complete(True)
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-21") == ({"A": 0.05, "B": 0.05}, False, True)
     # Next refresh week: adopt the new signal
-    assert prod._select_target(result({"C": 0.05}), today="2026-12-28") == {"C": 0.05}
+    assert prod._select_target(result({"C": 0.05}), today="2026-12-28") == ({"C": 0.05}, True, False)
 
 
 def test_select_target_refreshes_when_stale_or_missing(tmp_path, monkeypatch):
@@ -402,10 +405,10 @@ def test_select_target_refreshes_when_stale_or_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(prod, "append_audit", lambda *a, **k: None)
     r = type("R", (), {"portfolio": pd.DataFrame({"Weight": [0.05]}, index=["NEW"])})()
     # Missing standing target on an off-cycle week: refresh anyway
-    assert prod._select_target(r, today="2026-12-07") == {"NEW": 0.05}
+    assert prod._select_target(r, today="2026-12-07") == ({"NEW": 0.05}, True, False)
     # Standing target older than 4 weeks + 3 days (missed refresh): refresh
     path.write_text(_json.dumps({"set_on": "2026-10-01", "weights": {"OLD": 0.05}}))
-    assert prod._select_target(r, today="2026-12-07") == {"NEW": 0.05}
+    assert prod._select_target(r, today="2026-12-07") == ({"NEW": 0.05}, True, False)
 
 
 def test_no_refresh_policy_outside_blend_mode(monkeypatch):
@@ -414,3 +417,23 @@ def test_no_refresh_policy_outside_blend_mode(monkeypatch):
     assert prod._refresh_policy() is None
     monkeypatch.setenv("SIGNAL_MODE", "kronos_momentum_blend")
     assert prod._refresh_policy() == (4, "2026-11-30")
+
+
+def test_should_trade_rules_for_daily_runs():
+    import scripts.run_production as prod
+    tgt = {"A": 0.5, "B": 0.5}
+    at_target = {"A": 0.52, "B": 0.49}        # drifted a little
+    assert prod._should_trade(True, False, 1.0, {}, tgt)[0]                 # refresh: trade
+    assert prod._should_trade(False, False, 1.0, at_target, tgt)[0]         # unfinished move: trade
+    ok, why = prod._should_trade(False, True, 1.0, at_target, tgt)
+    assert not ok and "holding" in why                                      # drift alone: no churn
+    assert prod._should_trade(False, True, 0.0, at_target, {})[0]           # flatten
+    half = {k: v * 0.5 for k, v in tgt.items()}
+    assert prod._should_trade(False, True, 0.5, at_target, half)[0]         # de-risk to half gross
+    assert not prod._should_trade(False, True, 1.0, {"A": 0.3}, tgt)[0]     # under target: wait for refresh
+
+
+def test_frozen_schedule_runs_daily():
+    from signals.blend import FROZEN_SPEC
+    assert FROZEN_SPEC["rebalance_frequency"] == "daily"
+    assert FROZEN_SPEC["target_refresh_weeks"] == 4

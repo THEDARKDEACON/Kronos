@@ -306,17 +306,26 @@ def _refresh_policy() -> tuple[int, str] | None:
         return None
 
 
-def _select_target(result, today=None) -> dict:
+def _same_week(a, b) -> bool:
+    import pandas as pd
+    a, b = pd.Timestamp(a).normalize(), pd.Timestamp(b).normalize()
+    return (a - pd.Timedelta(days=a.weekday())) == (b - pd.Timedelta(days=b.weekday()))
+
+
+def _select_target(result, today=None) -> tuple[dict, bool, bool]:
     """
-    Target weights for this run. With a multi-week refresh policy, the pipeline's
-    new target is adopted only on refresh weeks (or when the standing target is
-    missing or stale); other weeks keep trading toward the standing target.
+    Target for this run as (weights, adopted_now, complete).
+
+    Without a refresh policy every run adopts the pipeline's target. With one,
+    the new target is adopted on the first run of a refresh week (or when the
+    standing target is missing or stale); other runs keep the standing target.
+    `complete` says whether the portfolio already reached the standing target.
     """
     import pandas as pd
     new_target = portfolio_to_weights(result.portfolio)
     policy = _refresh_policy()
     if policy is None:
-        return new_target
+        return new_target, True, False
     every, anchor = policy
     today = pd.Timestamp(today or pd.Timestamp.now(tz="America/New_York").date())
     standing = None
@@ -326,14 +335,50 @@ def _select_target(result, today=None) -> dict:
         except Exception as exc:
             logger.warning("Unreadable standing target (%s); refreshing", exc)
     stale = standing is None or (today - pd.Timestamp(standing["set_on"])).days > every * 7 + 3
-    if _is_target_refresh_week(today, anchor, every) or stale:
+    refresh_due = _is_target_refresh_week(today, anchor, every) and not (
+        standing is not None and _same_week(standing["set_on"], today)
+    )
+    if refresh_due or stale:
         STANDING_TARGET.parent.mkdir(parents=True, exist_ok=True)
-        STANDING_TARGET.write_text(json.dumps({"set_on": str(today.date()), "weights": new_target}))
+        STANDING_TARGET.write_text(json.dumps({"set_on": str(today.date()), "weights": new_target, "complete": False}))
         append_audit("target_refresh", {"n": len(new_target), "stale": bool(stale)}, actor="production")
         logger.info("Target refreshed (%d names; every %d weeks)", len(new_target), every)
-        return new_target
-    logger.info("Off-cycle week: trading toward the standing target set %s", standing["set_on"])
-    return {k: float(v) for k, v in standing["weights"].items()}
+        return new_target, True, False
+    logger.info("Off-cycle run: standing target set %s", standing["set_on"])
+    weights = {k: float(v) for k, v in standing["weights"].items()}
+    return weights, False, bool(standing.get("complete", False))
+
+
+def _mark_target_complete(done: bool) -> None:
+    if not STANDING_TARGET.exists():
+        return
+    try:
+        st = json.loads(STANDING_TARGET.read_text())
+        st["complete"] = bool(done)
+        STANDING_TARGET.write_text(json.dumps(st))
+    except Exception as exc:
+        logger.warning("Could not update standing target: %s", exc)
+
+
+DERISK_TOLERANCE = 0.02  # trade off-cycle when gross exposure exceeds target by > 2% of equity
+
+
+def _should_trade(adopted: bool, complete: bool, mult: float,
+                  current: dict, target: dict) -> tuple[bool, str]:
+    """
+    Off-cycle runs trade only to finish a move, flatten, or cut excess exposure,
+    so daily runs never churn positions back to target weights as prices drift.
+    """
+    if adopted:
+        return True, "target adopted"
+    if not complete:
+        return True, "finishing move toward standing target"
+    gross_now = sum(abs(v) for v in current.values())
+    if mult <= 0 and gross_now > 0:
+        return True, "drawdown flatten"
+    if gross_now > sum(abs(v) for v in target.values()) + DERISK_TOLERANCE:
+        return True, "de-risk: exposure above target"
+    return False, "holding (off-cycle, at target)"
 
 
 def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None):
@@ -344,7 +389,7 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
         tracker.start_step("execution", mode_label)
 
     # Chosen before the dry/halt exits so the refresh schedule advances in every mode
-    target_weights = _select_target(result)
+    target_weights, adopted, complete = _select_target(result)
 
     if mode == "dry":
         logger.info("Dry run — skipping broker execution")
@@ -386,6 +431,7 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
     buying_power = float(account.get("buying_power", 0) or 0)
 
     # Drawdown ladder
+    mult = 1.0
     cur_eq, peak = _load_equity_peak()
     if equity > 0:
         peak = max(peak, equity)
@@ -405,6 +451,13 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
             target_weights = {k: v * mult for k, v in target_weights.items()}
 
     current_weights = _broker_weights(broker)
+    trade, why = _should_trade(adopted, complete, mult, current_weights, target_weights)
+    if not trade:
+        logger.info("No trades: %s", why)
+        if tracker:
+            tracker.skip_step("execution", why)
+        return None
+    logger.info("Trading: %s", why)
     limits = PreTradeLimits(require_market_open=_env_bool("REQUIRE_MARKET_OPEN", True))
 
     # Reductions go through in full; exposure-adding trades are scaled to fit the
@@ -434,6 +487,9 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
     engine = ExecutionEngine(broker)
     report = engine.rebalance_portfolio(target_weights)
     report["turnover_add_fraction"] = add_frac
+    report["trade_reason"] = why
+    # The standing target is reached once a run executes it without turnover scaling
+    _mark_target_complete(bool(report.get("success")) and add_frac >= 1.0)
     if not report.get("success"):
         _send_alert(f"Execution failed: {report.get('error', report)}")
         if tracker:
