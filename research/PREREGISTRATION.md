@@ -255,5 +255,12 @@ FinBERT results: `state/experiments/finbert/report.md` (`python -m research.finb
 
 Stages 4–5: `state/experiments/stages_4_6/stage4_vol.md`, `stage5_decay.md`; identical results under
 system Python (pandas 2.2.2) and the repo .venv (pandas 3.1.1).
+
+| 2026-11-23 | H8: tone vs entry-session open-to-close (34,438 releases, 68 quarters) | IC +0.021, t +3.54 — **supported** |
+| 2026-11-23 | H9: tone beyond the overnight gap | IC +0.019, t +3.21 — **supported** |
+| 2026-11-23 | Stage 6 secondary | 5-session hold IC +0.025 (t +4.49, Holm p 0.000); 2024+ IC +0.024 (t +1.46, n.s.); long-only top-tone rule +0.06%/event net of 10 bps (t +1.23, n.s.) |
+| | **Decision (stage 6)** | Design an event-driven paper strategy in a new pre-registration. Note: tone-vs-gap weakens in 2025–2026 (+0.058, +0.026) |
+
+Stage 6: `state/experiments/stages_4_6/stage6_event.md`.
 Survivorship: 570 of 768 long-window tickers have yfinance history (341 names/week in 2010
 rising to 482 in 2024).
