@@ -500,6 +500,73 @@ def stage_meta():
     print("\n".join(md))
 
 
+# --- step C: holdout ---------------------------------------------------------------
+
+def holdout_universe(key: str) -> Universe:
+    uni = pd.read_parquet(HOLD / "universe.parquet")
+    uni = uni[uni["index"] == key]
+    p = pd.read_parquet(HOLD / "prices.parquet")
+    px = p.pivot_table(index="timestamps", columns="ticker", values="close").sort_index()
+    sh = pd.read_parquet(HOLD / "shares.parquet")
+    sh.index = pd.to_datetime(sh.index).tz_localize(None)
+    sh = sh.reindex(px.index.union(sh.index)).sort_index().ffill().reindex(px.index)
+    mcap = sh.reindex(columns=px.columns) * px
+    etf = pd.read_parquet(HOLD / "benchmarks.parquet")
+    bench = etf[INDEXES[key][1]].reindex(px.index).ffill()
+    members = [t for t in uni["Ticker"] if t in px.columns]
+    sectors = pd.Series(uni["Sector"].values, index=uni["Ticker"].values)
+
+    def signal_fn(d):
+        f = HOLD / "signals" / f"{d.date()}.parquet"
+        return pd.read_parquet(f) if f.exists() else None
+
+    return Universe(key, px, mcap, bench, lambda d: members, lambda d: sectors, signal_fn)
+
+
+def stage_holdout():
+    """H19 (pooled 4-week net excess of the chosen design > 0) and D on the holdout."""
+    import pickle
+    from research.macro_control import _p
+    from research.stages_4_6 import nw_mean
+    chosen = "baseline"  # stage 10 A/B/A2 decisions (see PREREGISTRATION.md)
+    with open(OUT / "meta_models.pkl", "rb") as fh:
+        models = pickle.load(fh)
+    vix = _vix()
+    res, series = {}, []
+    for key in INDEXES:
+        u = holdout_universe(key)
+        ev = evaluate(u, w_baseline)
+        res[key] = {"baseline": ev["stats"]}
+        series.append(ev["periods"].groupby("start")["excess"].mean().rename(key))
+        wf = [d for d in mondays() if d in models]
+        res[key]["baseline_wf_weeks"] = evaluate(u, w_baseline, dates=wf)["stats"]
+        res[key]["meta_wf_weeks"] = evaluate_meta(u, models, vix, wf)["stats"]
+    pooled = pd.concat(series, axis=1).mean(axis=1)
+    h19 = nw_mean(pooled, lags=4)
+    h19["p"] = _p(h19["t"], "greater")
+    h19["holds"] = bool(h19["mean"] > 0 and h19["p"] < 0.05)
+    d_keep = all(res[k]["meta_wf_weeks"]["ir"] > res[k]["baseline_wf_weeks"]["ir"] and
+                 res[k]["meta_wf_weeks"]["ann_excess"] >= res[k]["baseline_wf_weeks"]["ann_excess"] for k in INDEXES)
+    out = {"chosen": chosen, "universes": res, "H19": h19, "D_holdout_condition": d_keep}
+    (OUT / "holdout.json").write_text(json.dumps(out, indent=2, default=str))
+    md = ["# Stage 10 step C — S&P 400 / 600 holdout (benchmarks IJH / IJR)", "",
+          "Static membership from Wayback snapshots (S&P 400 2024-01-20, S&P 600 2023-12-13); "
+          f"{START}..{END}; 4-week holds, 4 staggered starts; 5 bps per side.", "",
+          "| Universe | Design | 4-week win rate vs ETF | Net excess p.a. | IR | Tracking error | Names |",
+          "|---|---|---|---|---|---|---|"]
+    for k, v in res.items():
+        for name, key2 in (("baseline", "baseline"), ("baseline (D weeks)", "baseline_wf_weeks"),
+                           ("meta-labeled (D weeks)", "meta_wf_weeks")):
+            st = v[key2]
+            md.append(f"| {k} | {name} | {st['win']:.1%} | {st['ann_excess']:+.2%} | {st['ir']:+.2f} | "
+                      f"{st['te']:.2%} | {st['names']:.0f} |")
+    md += ["", f"**H19** pooled 4-week net excess (per period) {h19['mean']:+.4f}, t {h19['t']:+.2f}, "
+               f"p {h19['p']:.3f} — {'**holds**' if h19['holds'] else 'not supported'}.",
+           f"Step D holdout condition: {'met' if d_keep else 'not met'} (D was already not kept on the S&P 500)."]
+    (OUT / "holdout.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
 STAGES = {
     "holdout_universe": stage_holdout_universe,
     "holdout_prices": stage_holdout_prices,
@@ -507,6 +574,7 @@ STAGES = {
     "ab": stage_ab,
     "a2": stage_a2,
     "meta": stage_meta,
+    "holdout": stage_holdout,
 }
 
 
