@@ -374,6 +374,85 @@ Runner: `python -m research.performance_levers {baseline,vol_sleeve,path_n,pred_
 HPC (Gate B generate): `scripts/hpc_queue_path_n.sh`
 Outputs: `state/experiments/performance_levers/`.
 
+## Stage 10: win rate and gains (steps A–E; pre-registered 2026-11-28, before any A–E outcome was computed)
+
+Goal (user, 2026-11-28): raise the win rate **and** the size of gains.
+
+**Win rate:** share of 4-week holding periods (20 sessions) in which the book's
+net-of-cost return beats the benchmark, averaged over the 4 staggered start
+weeks. **Benchmark:** SPY for the S&P 500; IJH (S&P 400) and IJR (S&P 600)
+in the holdout. **IR:** annualized mean / std of 4-week net excess (× √13).
+**Costs:** 5 bps per side on traded weight. **Baseline:** the frozen research
+book (equal-weight top quintile of the frozen 50/50 blend, 4-week hold).
+**Guardrail for every step:** annualized net excess vs benchmark not below
+the step it builds on. Steps A and B are selected on the S&P 500 window
+2024-06-03..2026-11-09 (already used by ~30 tests) and count only once step C
+confirms them on fresh universes.
+
+### Step A — benchmark-aware construction
+- Buckets: GICS sector × size tercile within sector (market cap at t;
+  "Unknown" sector is its own sector). Bucket weight = the bucket's share of
+  universe market cap (cap-weighted universe ≈ SPY).
+- Within each bucket: the top 20% of names by frozen blend score (at least 1),
+  cap-weighted among the selected names. Fully invested, long-only.
+- **Keep A** if, vs the baseline: 4-week win rate higher **and** IR higher
+  **and** net excess not lower.
+
+### Step B — conviction (agreement) inside A's buckets
+- Agreement names: Kronos Score and 12-1 momentum both in the top third of
+  the universe at t. Within each bucket take k_b = ceil(q × bucket size) names,
+  agreement names first (by blend score), filling with the next-best blend
+  names if needed; cap-weighted within bucket. Variants q ∈ {0.10, 0.20}.
+- **Keep B** (at the q with the highest net excess among variants whose IR ≥
+  A's IR) if its net excess exceeds A's; otherwise keep A.
+
+### Step C — fresh-universe confirmation
+- Universes: S&P 400 and S&P 600 members from the Wikipedia constituent lists
+  as archived (Wayback Machine) on or before 2024-06-03; membership held
+  static (no future additions); names without yfinance history drop out.
+- Kronos-small with the frozen settings on Mondays 2024-06-03..2026-11-09,
+  generated on one machine (the laptop), Monday outputs verified
+  reproducible on a rerun sample; 12-1 momentum from the same prices.
+- Apply the baseline and the design chosen by A/B, benchmarked to IJH / IJR.
+- **H19.** Pooled over both universes, the chosen design's mean 4-week net
+  excess vs its benchmark > 0 (one-sided, NW lags 4 on the weekly-start
+  series).
+- **H20 (reported).** Chosen design's 4-week win rate vs benchmark and IR,
+  each compared with the baseline on the same universe.
+- **Adopt in production** only if H19 holds **and** the chosen design's IR ≥
+  the baseline's IR in both holdout universes. Adoption itself needs a fixed
+  construction rule committed before the code change.
+
+### Step D — meta-labeling (secondary model predicting winners)
+- Candidate pool per bucket: the top 40% by blend score. Label: candidate's
+  20-session return beats the benchmark. Features known at t: Kronos Score,
+  Pred_Std, momentum 12-1, 5-day reversal, 60-day vol, blend rank, size rank,
+  sector, distance to 52-week high, log VIX.
+- Model: gradient-boosted trees (`sklearn` HistGradientBoostingClassifier,
+  default hyper-parameters, fixed seed), walk-forward: refit every 4 weeks on
+  labels whose 20-session window closed before t (≥ 20-session embargo);
+  first prediction after 52 weeks of labels.
+- Use: within each bucket select the chosen design's k_b names by predicted
+  P(win) instead of blend score.
+- **Keep D** if it raises IR vs the chosen design on the S&P 500 walk-forward
+  weeks **and** on both holdout universes (model trained on S&P 500 only, not
+  refit on the holdout), with net excess not lower.
+
+### Step E — LLM momentum check (forward-only)
+- From the first collection date onward, each Monday: names entering the
+  S&P 500 top quintile of 12-1 momentum vs the prior week; up to 10 recent
+  headlines per name (NewsAPI, prior 14 days). Claude Opus 5.5 (training data
+  to about June 2026, so every collection date is post-cutoff) returns a
+  continuation score in [−1, 1] via structured output. Scores are stored before
+  outcomes exist.
+- After ≥ 26 collected weeks: **H21.** Rank IC of the score vs the 20-session
+  net excess return over SPY among entrants > 0 (one-sided, NW lags 4).
+  **Keep E** if H21 holds and dropping entrants with score < 0 from the chosen
+  book raises its IR over the collected weeks.
+
+Runners: `python -m research.winrate {ab,holdout_universe,holdout_prices,holdout_signals,holdout,meta}`,
+`python -m research.llm_momentum collect`.
+
 ## Test log
 
 Every test run on this data, including before this document:
