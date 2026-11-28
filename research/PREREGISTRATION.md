@@ -556,3 +556,4 @@ Notes on stage 9:
 | 2026-11-28 | Exploratory: blend 20-day IC by size tercile | small +0.022, mid +0.041, large +0.034 (no size concentration of the edge) |
 | 2026-11-28 | Amendment 1, A2: buckets with equal weight within bucket | win 52.4% vs 53.2%; net +3.43% vs +3.68%; IR +0.43 vs +0.40; TE 7.7% vs 9.2% — **not kept** |
 | | **Decision** | Chosen design for C–E = baseline (EW top quintile). Step D adapts to it: select the baseline's k = n/5 names from the top 40% by blend, ranked by P(win), equal weight |
+| 2026-11-28 | Step D: walk-forward meta-labeling, S&P 500 (72 weeks from 2025-06-30) | win 50.0% vs baseline 51.5%; net +0.08% vs +4.75% p.a.; IR −0.04 vs +0.51 — **not kept** (S&P 500 condition failed; holdout reported for completeness) |
