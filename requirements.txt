@@ -71,5 +71,3 @@ tzdata>=2024.1
 httpx>=0.27.0   # FastAPI TestClient (dashboard API tests)
 pytest>=7.0.0
 
-# Research: stage 10 step E LLM momentum check
-anthropic>=2.14.0
