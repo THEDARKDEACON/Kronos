@@ -131,8 +131,10 @@ class KronosAlphaGenerator:
 
         pred_len = pred_len if pred_len is not None else _horizon_days()
         n_samples = sample_count if sample_count is not None else self.sample_count
-        # Cap samples to avoid OOM; predictor also caps at 10
-        n_samples = max(1, min(int(n_samples), 10))
+        # Outer loop draws one path per sample (predictor called with sample_count=1).
+        # Hard ceiling 50 for research path ensembles (e.g. Stage 9 Gate B N=30);
+        # production FROZEN_SPEC remains sample_count=10.
+        n_samples = max(1, min(int(n_samples), 50))
 
         df_list = []
         x_timestamp_list = []

@@ -221,6 +221,159 @@ only weekly vs 4-weekly.
 - Secondary (Holm): H10 at 10 bps; daily blend IC vs 1-session return; `Score5`
   daily IC vs 1-session return; `Score1` IC vs 5-session return.
 
+## Stage 8: momentum vol-scaling (pre-registered 2026-11-26, before any scaled blend IC was computed)
+
+Motivation: literature that does *not* support a VIX→weekly-IC macro controller
+still supports Barroso & Santa-Clara / Moreira & Muir **volatility scaling of the
+momentum factor itself** (scale exposure when *that factor's* realized variance is
+high). This stage tests that object only. The frozen 50/50 blend weights in
+`signals/blend.py` (`FROZEN_SPEC`) are **not** changed by this stage.
+
+### Construction (known at the signal close; no peeking)
+
+- Universe / calendar: same weekly Mondays and PIT S&P 500 as stages 4–5;
+  Kronos inputs are the saved OOS signals (2024-06-03..2026-11-09).
+- Daily momentum WML return: each session, 12-1 momentum among names with
+  history; equal-weight top quintile minus equal-weight bottom quintile;
+  next-session close-to-close return of that long–short book.
+- Realized factor vol at Monday t: σ̂_t = sqrt(252 · mean(r²)) over the prior
+  126 WML daily returns ending on or before t (six-month window, Barroso-style).
+- Scale: s_t = clip(σ* / σ̂_t, 0, 2.0) with target σ* = 0.40 annualized
+  (Barroso's ex-ante target). First Mondays without 126 prior WML days are
+  dropped from evaluation (calibration / warm-up only).
+- Cross-sectional scores (percentile ranks within the week):
+  - `frozen` = 0.5 · rank(Kronos Score) + 0.5 · rank(momentum_12_1)
+  - `mom_vol_scaled` = 0.5 · rank(Kronos Score) + 0.5 · s_t · rank(momentum_12_1)
+  Names and Kronos inputs identical; only the momentum leg's contribution is scaled.
+
+### Primary hypothesis (one-sided, α = 0.05, Newey-West SE with 4 lags)
+
+- **H12 (2024-06-03..2026-11-09).** Mean weekly rank IC of `mom_vol_scaled` vs
+  the 5-day forward return exceeds that of `frozen`: mean(IC_scaled − IC_frozen) > 0.
+
+### Decision rule (does **not** retune blend weights)
+
+- Touch production only if H12 holds **and** the 4-week top-quintile net excess
+  (equal-weight top quintile minus equal-weight universe, 5 bps per side, four
+  staggered starts averaged — same scheme as stage 5) of `mom_vol_scaled` is at
+  least that of `frozen`.
+- If both clear: add a *fixed* momentum-leg scale rule to a new pre-registration
+  before changing `FROZEN_SPEC` (this stage still does not edit the frozen file).
+- Otherwise: keep the frozen static blend unchanged; report vol-scaling as
+  unsupported in this construction.
+
+### Secondary (exploratory; Holm-corrected within this family, all reported)
+
+1. Long-window (2010-01-04..2024-05-27) raw WML vs vol-scaled WML: difference in
+   annualized Sharpe of daily WML returns (mechanism check of Barroso on this
+   universe; not a gate on the blend).
+2. Moreira–Muir-style scale s_t = clip((σ*)² / σ̂_t², 0, 2.0) in the OOS blend;
+   same paired IC test as H12.
+3. H12 using 21-day forward returns (NW lags 6).
+4. Correlation of s_t with VIX at t (descriptive; expected negative).
+
+Runner: `python -m research.mom_vol_scale test`
+Outputs: `state/experiments/mom_vol_scale/`.
+
+## Stage 9: performance levers (pre-registered 2026-11-26, before any Stage 9 gate metric was computed)
+
+Motivation: Stage 8 showed that stuffing an **uncalibrated** Barroso scale into blend
+weights (σ\*=0.40) fails H12. Literature and the local levers note still support
+testing **outside-blend** risk sleeves, Kronos path ensembles, Pred_Std overlays,
+construction K, and a monthly LLM tilt on **momentum candidates only** — without
+thawing `signals/blend.py` `FROZEN_SPEC` until a gate’s decision rule clears and a
+*new* fixed rule is pre-registered.
+
+Gates run in order A→E. Primary scoreboard for portfolio gates (unless noted):
+**4-week equal-weight top-quintile** (or stated K), **5 bps/side**, staggered starts
+averaged; report **excess vs SPY** and **net Sharpe** of weekly strategy−SPY
+excess; also report EW-universe excess for continuity with stages 5–8.
+Window: weekly Mondays **2024-06-03..2026-11-09**, PIT S&P 500, saved OOS Kronos
+signals unless a gate regenerates Mondays.
+
+**Non-goals:** FinBERT/FinSense weekly residual in the blend; daily full rebalance;
+dynamic IC-IR retargeting as production; cap-weighted top-quintile as primary
+(descriptive secondary only); edits to `FROZEN_SPEC` in this stage.
+
+### Shared frozen book
+
+- `frozen` score = 0.5 · rank(Kronos Score) + 0.5 · rank(momentum_12_1).
+- Default selection: equal-weight top quintile; hold **4 weeks** (stage 5).
+- Costs: 5 bps primary; 10 bps stress in secondary families.
+
+### Gate A — calibrated vol sleeve (outside blend weights) — H13
+
+- Daily WML and σ̂_t as in stage 8 (126-day window).
+- Target σ\* = **median pre-OOS WML vol** on 2010-01-04..2024-05-27 (documented
+  ≈ 0.142; compute once from saved WML and freeze the scalar in the report).
+- After forming the frozen EW top-quintile, scale **portfolio gross**:
+  `gross_t = clip(σ*/σ̂_t, 0.25, 1.0)` (risk-off only; no leverage > 1).
+- Moreira–Muir `gross_t = clip((σ*)²/σ̂_t², 0.25, 1.0)` is secondary only.
+- **H13.** Net Sharpe of (strategy−SPY) weekly excess under the Barroso sleeve
+  exceeds that of the unscaled frozen book (one-sided, NW lags 4).
+- **Decision:** sleeve is a risk-overlay *candidate* only if H13 holds **and**
+  4-week SPY excess at 5 bps ≥ frozen baseline. No blend-weight edit.
+
+### Gate B — path ensemble N=30 — H14
+
+- Generate Monday-only Kronos-small signals with **sample_count=30**, T=1.0,
+  top_p=0.9, lookback 400 (same Score contract as N=10). Store under
+  `state/experiments/performance_levers/signals_n30/`.
+- Validate overlapping Mondays: report mean |Score_n30 − Score_n10| and corr
+  (expect high corr, not equality).
+- **H14.** Mean weekly rank IC (5-day forward) of the frozen blend using N=30
+  Score exceeds that using N=10 (paired difference > 0, one-sided, NW lags 4).
+- **Decision:** keep N=30 for research Score if H14 holds **and** 4-week SPY
+  excess at 5 bps ≥ N=10 book; production `sample_count` only via a later fixed
+  prereg.
+
+### Gate C — Pred_Std soft overlay — H15
+
+- Each Monday, z_t = cross-sectional median `Pred_Std` from the active Kronos
+  signal file (N=10 baseline; N=30 only as stacked secondary if Gate B cleared).
+- Calibration (fixed before OOS test evaluation): hold out the first **26** OOS
+  Mondays; set **κ = 0.5** and **z0 = median(z)** on that warm-up; evaluate on
+  the remaining Mondays only. (If a true pre-2024-06 Pred_Std panel exists later,
+  replace warm-up with that panel and re-state z0 — do not peek at test weeks.)
+- `gross_t = clip(1 − κ · max(z_t − z0, 0), 0.5, 1.0)`.
+- **H15.** Net Sharpe of (strategy−SPY) excess under the Pred_Std overlay exceeds
+  the unscaled frozen book on the evaluation Mondays (one-sided, NW lags 4).
+- **Decision:** same pattern as H13 (Sharpe + SPY excess ≥ baseline).
+
+### Gate D — construction at fixed 4-week cadence — H16
+
+- Variants (≤3): **top quintile EW** (baseline), **top 40 EW**, **top decile EW**.
+- **H16.** At least one non-baseline variant has higher SPY excess at 5 bps than
+  baseline; winner = max excess among variants with Sharpe ≥ baseline − 0.05.
+- **Decision:** construction change needs H16 **and** 10 bps SPY excess not worse
+  than baseline by more than 1 percentage point annualized. Selection count only
+  (outside `FROZEN_SPEC`).
+
+### Gate E — monthly LLM tilt on momentum candidates — H17
+
+- Run only after A–D reports exist; requires a headline/news panel
+  (`python -m research.performance_levers news`).
+- Each month: take names in the top half of 12-1 momentum (PIT universe); apply
+  an LLM sentiment tilt with Anic-style defaults **η = 5**, keep top-50 by tilted
+  score, **value (cap) weights** among those names. Does **not** enter the Kronos
+  rank blend.
+- **H17.** Net Sharpe of the mom+LLM monthly book exceeds a momentum-only
+  top-half → top-50 value-weight control on the same months (one-sided).
+- **Decision:** mom-only overlay candidate if H17 holds; never weekly filing NLP
+  in the frozen blend.
+
+### Secondary (exploratory; Holm within each gate’s family)
+
+- Gate A: Moreira sleeve; 10 bps; EW-universe excess; descriptive corr(gross, VIX).
+- Gate B: IC at 21 days; max |Score| diff diagnostics; 10 bps SPY excess.
+- Gate C: stacked A+C gross; 10 bps; warm-up sensitivity descriptive.
+- Gate D: turnover of each K; cap-weighted top-quintile descriptive vs SPY.
+- Gate E: 2 bps cost stress; equal-weight among top-50 instead of value weights.
+
+Runner: `python -m research.performance_levers {baseline,vol_sleeve,path_n,pred_std,construction,news,llm_tilt,all}`
+HPC (Gate B generate): `scripts/hpc_queue_path_n.sh`
+Outputs: `state/experiments/performance_levers/`.
+
 ## Test log
 
 Every test run on this data, including before this document:
@@ -250,11 +403,12 @@ FinBERT results: `state/experiments/finbert/report.md` (`python -m research.finb
 | 2026-11-23 | H5: Kronos Pred_Std adds to historical vol (128 wk) | coef +0.059, t +9.62 — **supported** (also vs EWMA, t +9.99) |
 | 2026-11-23 | H6: Kronos alone more accurate than historical vol (QLIKE, 102 wk) | Kronos 1.80 vs HIST 0.89; t −6.08 — not supported; 50/50 combo also worse than HIST |
 | 2026-11-23 | H7: blend IC at 21 days (125 wk) | +0.031, t +1.76, p 0.039 — **supported**; IC ≈ 0.03 at 5/10/15/21 days |
-| 2026-11-23 | Weekly vs 4-weekly rebalance, net excess p.a. | 5 bps: +4.61% vs +4.78%; 10 bps: +3.00% vs +4.15% |
+| 2026-11-23 | Rebalance frequency, net excess p.a. | 5 bps: daily +1.38% / weekly +4.61% / 4-week +4.78%; 10 bps: daily −4.47% / weekly +3.00% / 4-week +4.15% |
 | | **Decision (stage 5)** | Refresh the frozen blend's target every 4 weeks (pipeline and live IC stay weekly) |
 
 Stages 4–5: `state/experiments/stages_4_6/stage4_vol.md`, `stage5_decay.md`; identical results under
 system Python (pandas 2.2.2) and the repo .venv (pandas 3.1.1).
+Daily figures above are from stage 7 (added after that run); weekly / 4-week are stage 5.
 
 | 2026-11-23 | H8: tone vs entry-session open-to-close (34,438 releases, 68 quarters) | IC +0.021, t +3.54 — **supported** |
 | 2026-11-23 | H9: tone beyond the overnight gap | IC +0.019, t +3.21 — **supported** |
@@ -264,3 +418,41 @@ system Python (pandas 2.2.2) and the repo .venv (pandas 3.1.1).
 Stage 6: `state/experiments/stages_4_6/stage6_event.md`.
 Survivorship: 570 of 768 long-window tickers have yfinance history (341 names/week in 2010
 rising to 482 in 2024).
+
+| 2026-11-24 | H10: daily − 4-week net excess (616 sessions, 5 bps) | −0.00008/day, t −1.21, p 0.886 — not supported |
+| 2026-11-24 | H11: Score1 IC vs next session | +0.0067, t +2.11, p 0.017 — **supported** |
+| 2026-11-24 | Daily vs 4-week net excess p.a. (daily grid) | 5 bps: +1.38% vs +3.49%; 10 bps: −4.47% vs +2.88% |
+| | **Decision (stage 7)** | Next-day Kronos signal is real but not worth daily costs; keep the 4-week refresh |
+
+Stage 7: `state/experiments/daily/stage7.md` (`python -m research.daily_signals test`).
+
+| 2026-11-26 | H12: Barroso mom-vol-scaled blend IC − frozen IC (116 wk) | +0.0021, t +0.39, p 0.349 — not supported |
+| 2026-11-26 | 4-week net excess p.a. (5 bps) | frozen +7.97% / scaled +10.47% (not a gate without H12) |
+| 2026-11-26 | Secondary: Moreira IC diff; IC21 diff; long WML Sharpe raw→scaled | +0.0007 / −0.0032; Sharpe +0.01 → +0.14; corr(s,VIX)+0.15 |
+| | **Decision (stage 8)** | Keep frozen static blend; do not change `FROZEN_SPEC`. Note: mean σ̂≈0.19 vs target 0.40 so median s_t hit the 2.0 cap (test mostly up-weighted momentum). |
+
+Stage 8: `state/experiments/mom_vol_scale/report.md` (`python -m research.mom_vol_scale test`).
+
+| 2026-11-26 | Stage 9 Gate A (H13): calibrated vol sleeve vs SPY Sharpe | σ*=0.142; Sharpe +0.62→+0.01, Δmean −0.00098, t −2.06, p 0.980 — **not supported** |
+| 2026-11-27 | Stage 9 Gate B (H14): N=30 vs N=10 blend IC | ΔIC −0.0011, t −1.01, p 0.844; Score corr 0.92; SPY excess +5.70% vs +5.17% — **not supported** |
+| 2026-11-26 | Stage 9 Gate C (H15): Pred_Std gross overlay | κ=0.5, z0=0.0334; Sharpe ~unchanged, p 0.795 — **not supported** |
+| 2026-11-26 | Stage 9 Gate D (H16): construction K @ 4 weeks | winner top40: SPY excess +5.92% vs quintile +5.17% (5bps); 10bps ok — **supported** |
+| — | Stage 9 Gate E (H17): monthly LLM mom tilt | *skipped* — empty `news_monthly.parquet` |
+| | **Decision (stage 9)** | No vol / Pred_Std / N=30 Score; top40 construction is a selection-count candidate only (no `FROZEN_SPEC` edit). Gate E still needs news panel. |
+
+Stage 9: `state/experiments/performance_levers/` (`python -m research.performance_levers all`).
+
+### Audit and unlogged runs (added 2026-11-28)
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-11-28 | Stage 7 reproducibility audit (`python -m research.daily_signals validate`) | 13 locally generated Mondays reproduce the weekly signals exactly; the 106 HPC-generated Mondays do not (Score corr median 0.92, min 0.83). The pre-registered reproduction condition is **not met** for HPC days. Stage 7's comparisons stay internally consistent (both schemes use the same daily files), so its decision stands, but the 10-sample Kronos Score carries Monte Carlo noise: two draws correlate ≈ 0.92 (Gate B saw the same N=10 vs N=30). |
+| 2026-11-26 | FinSense 8-K tone (**exploratory, not pre-registered**; `research/finsense_retarget.py`) | Weekly tone IC −0.019 (t −0.83, 46 wk); residual on Kronos+momentum+reversal −0.022 (t −1.11) — not supported. This repeats the stage-3 weekly design, not the stage-6 next-session design, so whether a newer reader restores the 2025–2026 event signal is still untested. |
+| 2026-11-26 | Dynamic IC-IR retargeting of Kronos/momentum/FinSense (exploratory) | 4-week, 5 bps: +4.27% vs static 50/50 +3.95% p.a. (weekly grid); no significance test; mean weights 0.45 / 0.48 / 0.07. |
+| 2026-11-26 | Frozen blend vs SPY (exploratory; `research/spy_cap_eval.py`) | EW top quintile, 4-week, 5 bps: +3.90% p.a. over SPY (t +0.65); cap-weighted +2.34% (t +0.37). Not significant over 128 weeks. |
+
+Notes on stage 9:
+- Gate D's H16 is a point-estimate rule (best of three variants), not a significance test; the top-40 vs top-quintile gap (+0.75% p.a.) is well inside the noise of these t ≈ 0.6 strategies. Production already passes 40 candidates (`portfolio.top_k: 40`) to the optimizer, so no change follows.
+- Gate E: scoring 2024-06..2026-11 headlines with an LLM trained after those dates exposes the test to training-data look-ahead. Before populating `news_monthly.parquet`, amend this registration to restrict the window to months after the scoring model's training cutoff (or use anonymized text) and state which.
+- Record integrity: the stage 8–9 registrations, code and results were first committed together on 2026-11-28, so git history cannot show that the registrations preceded the runs; the dates written above are the record. Future stages: commit the registration before running.
+- Comparable scoreboards differ by window and benchmark (frozen 4-week excess: +4.78% stage 5, EW universe, 128 wk; +7.97% stage 8, 116 wk; +5.17% stage 9 vs SPY); compare numbers only within one report.
