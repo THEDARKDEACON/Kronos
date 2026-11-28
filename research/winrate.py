@@ -226,13 +226,14 @@ def w_bucketed(df: pd.DataFrame, q: float = 0.20, agreement: bool = False,
     return pd.Series(out)
 
 
-def evaluate(u: Universe, weights_fn, cost: float = COST, starts: int = HOLD_WEEKS) -> Dict:
+def evaluate(u: Universe, weights_fn, cost: float = COST, starts: int = HOLD_WEEKS,
+             dates: Optional[List[pd.Timestamp]] = None) -> Dict:
     """
     4-week buy-and-hold periods from one rebalance Monday's close to the next
     (every 4th Monday), `starts` staggered offsets. Costs on traded weight vs
     the previous book drifted to the rebalance date. Excess vs u.bench.
     """
-    dates = mondays()
+    dates = dates if dates is not None else mondays()
     snaps = {}
     per_start = []
     for s0 in range(starts):
@@ -371,12 +372,141 @@ def stage_ab():
     print("\n".join(md))
 
 
+# --- step D: meta-labeling ----------------------------------------------------------
+
+SECTORS = ["Communication Services", "Consumer Discretionary", "Consumer Staples", "Energy", "Financials",
+           "Health Care", "Industrials", "Information Technology", "Materials", "Real Estate", "Utilities", "Unknown"]
+FEATURES = ["kronos", "pred_std", "mom", "rev5", "vol60", "blend_rank", "size_rank", "dist_high", "vix"] + \
+           [f"sec_{i}" for i in range(len(SECTORS))]
+POOL = 0.40
+REFIT_WEEKS, MIN_TRAIN_WEEKS = 4, 52
+
+
+def _vix() -> pd.Series:
+    m = pd.read_parquet(EXPERIMENTS_DIR / "macro_control" / "macro.parquet")
+    return m["vix"]
+
+
+def features(u: Universe, d: pd.Timestamp, df: pd.DataFrame, vix: pd.Series) -> pd.DataFrame:
+    """Meta-label features for the candidate pool (top 40% by blend), all known at the close on d."""
+    i = u.row(d)
+    pool = df["blend"].nlargest(int(len(df) * POOL)).index
+    px = u.px.iloc[: i + 1][pool]
+    sig = u.signal_fn(d)
+    lr = np.log(px).diff().iloc[-60:]
+    f = pd.DataFrame(index=pool)
+    f["kronos"] = df.loc[pool, "kronos"]
+    f["pred_std"] = sig["Pred_Std"].reindex(pool) if "Pred_Std" in sig else np.nan
+    f["mom"] = df.loc[pool, "mom"]
+    f["rev5"] = -(px.iloc[-1] / px.iloc[-6] - 1)
+    f["vol60"] = lr.std() * np.sqrt(252)
+    f["blend_rank"] = df["blend"].rank(pct=True).loc[pool]
+    f["size_rank"] = df["mcap"].rank(pct=True).loc[pool]
+    f["dist_high"] = px.iloc[-1] / px.iloc[-252:].max() - 1
+    v = vix[vix.index <= d]
+    f["vix"] = float(v.iloc[-1]) if len(v) else np.nan
+    sec = df.loc[pool, "sector"].where(df.loc[pool, "sector"].isin(SECTORS), "Unknown")
+    for k, name in enumerate(SECTORS):
+        f[f"sec_{k}"] = (sec == name).astype(float)
+    return f
+
+
+def label_rows(u: Universe, dates: List[pd.Timestamp], vix: pd.Series) -> pd.DataFrame:
+    """Feature rows with label = 4-week return beats the benchmark; `end` = when the label is known."""
+    rows = []
+    for a, b in zip(dates[:-HOLD_WEEKS], dates[HOLD_WEEKS:]):
+        df = u.snapshot(a)
+        ia, ib = u.row(a), u.row(b)
+        if df is None or ib <= ia:
+            continue
+        f = features(u, a, df, vix)
+        r = u.px.iloc[ib][f.index] / u.px.iloc[ia][f.index] - 1
+        bench = u.bench.iloc[ib] / u.bench.iloc[ia] - 1
+        f["y"] = (r > bench).astype(float).where(r.notna())
+        f["start"], f["end"] = a, b
+        rows.append(f.dropna(subset=["y"]))
+    return pd.concat(rows) if rows else pd.DataFrame()
+
+
+def walk_forward_models(train: pd.DataFrame, dates: List[pd.Timestamp]) -> Dict[pd.Timestamp, object]:
+    """Refit every 4 weeks on labels whose window closed strictly before the date (>= 52 label weeks)."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    models, current, last_fit = {}, None, None
+    for k, d in enumerate(dates):
+        avail = train[train["end"] < d]
+        if avail["start"].nunique() < MIN_TRAIN_WEEKS:
+            continue
+        if current is None or k - last_fit >= REFIT_WEEKS:
+            current = HistGradientBoostingClassifier(random_state=0).fit(avail[FEATURES], avail["y"])
+            last_fit = k
+        models[d] = current
+    return models
+
+
+def evaluate_meta(u: Universe, models: Dict, vix: pd.Series, dates: List[pd.Timestamp]) -> Dict:
+    """Baseline count k = n/5 chosen from the pool by P(win), equal weight (amended step D)."""
+    cache = {}
+
+    def weights_for(df: pd.DataFrame) -> pd.Series:
+        d = df.attrs["date"]
+        f = features(u, d, df, vix)
+        p = pd.Series(models[d].predict_proba(f[FEATURES])[:, 1], index=f.index)
+        pick = p.nlargest(len(df) // 5).index
+        return pd.Series(1.0 / len(pick), index=pick)
+
+    orig = u.snapshot
+
+    def snap_with_date(d):
+        if d not in cache:
+            df = orig(d)
+            if df is not None:
+                df.attrs["date"] = d
+            cache[d] = df
+        return cache[d]
+
+    u.snapshot = snap_with_date
+    try:
+        return evaluate(u, weights_for, dates=dates)
+    finally:
+        u.snapshot = orig
+
+
+def stage_meta():
+    """Step D on the S&P 500 walk-forward weeks; the same models are applied to the holdout in stage_holdout."""
+    import pickle
+    u = sp500_universe()
+    vix = _vix()
+    dates = mondays()
+    train = label_rows(u, dates, vix)
+    train.to_parquet(OUT / "meta_train.parquet")
+    models = walk_forward_models(train, dates)
+    wf = [d for d in dates if d in models]
+    with open(OUT / "meta_models.pkl", "wb") as fh:
+        pickle.dump(models, fh)
+    base = evaluate(u, w_baseline, dates=wf)["stats"]
+    meta = evaluate_meta(u, models, vix, wf)["stats"]
+    keep_sp = meta["ir"] > base["ir"] and meta["ann_excess"] >= base["ann_excess"]
+    res = {"walk_forward_weeks": len(wf), "first": str(wf[0].date()) if wf else None,
+           "train_rows": int(len(train)), "baseline": base, "meta": meta, "sp500_condition": keep_sp}
+    (OUT / "meta.json").write_text(json.dumps(res, indent=2, default=str))
+    md = ["# Stage 10 step D — meta-labeling, S&P 500 walk-forward weeks", "",
+          f"{len(wf)} walk-forward Mondays from {res['first']}; {len(train)} labeled candidate rows; "
+          f"refit every {REFIT_WEEKS} weeks after {MIN_TRAIN_WEEKS} label weeks.", "",
+          "| Design | 4-week win rate vs SPY | Net excess p.a. | IR | Tracking error | Turnover / rebalance | Names |",
+          "|---|---|---|---|---|---|---|", _row("baseline (same weeks)", base), _row("meta-labeled", meta), "",
+          f"S&P 500 condition (IR up, net excess not lower): **{'met' if keep_sp else 'not met'}**. "
+          "Step D is kept only if the holdout conditions also hold (stage_holdout)."]
+    (OUT / "meta.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
+
+
 STAGES = {
     "holdout_universe": stage_holdout_universe,
     "holdout_prices": stage_holdout_prices,
     "holdout_signals": stage_holdout_signals,
     "ab": stage_ab,
     "a2": stage_a2,
+    "meta": stage_meta,
 }
 
 

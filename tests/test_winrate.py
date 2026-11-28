@@ -98,3 +98,37 @@ def test_equal_within_bucket_keeps_bucket_weights():
         vals = [w[t] for t in held]
         assert max(vals) == pytest.approx(min(vals))   # equal inside the bucket
         assert sum(vals) == pytest.approx(df.loc[idx, "mcap"].sum() / df["mcap"].sum())
+
+
+def test_walk_forward_never_trains_on_unfinished_labels():
+    rng = np.random.default_rng(3)
+    dates = list(pd.date_range("2024-01-01", periods=80, freq="W-MON"))
+    rows = []
+    for k, d in enumerate(dates[:-4]):
+        f = pd.DataFrame(rng.standard_normal((20, len(wr.FEATURES))), columns=wr.FEATURES)
+        f["y"] = rng.integers(0, 2, 20).astype(float)
+        f["start"], f["end"] = d, dates[k + 4]
+        rows.append(f)
+    train = pd.concat(rows, ignore_index=True)
+    seen = {}
+    import sklearn.ensemble as se
+    real_fit = se.HistGradientBoostingClassifier.fit
+
+    def spy_fit(self, X, y):
+        seen[len(seen)] = len(X)
+        return real_fit(self, X, y)
+
+    se.HistGradientBoostingClassifier.fit = spy_fit
+    try:
+        models = wr.walk_forward_models(train, dates)
+    finally:
+        se.HistGradientBoostingClassifier.fit = real_fit
+    first = min(models)
+    # At the first prediction date only labels that ended strictly before it were used
+    n_avail = int((train["end"] < first).sum())
+    assert seen[0] == n_avail
+    assert train[train["end"] < first]["start"].nunique() >= wr.MIN_TRAIN_WEEKS
+    # Refit cadence: distinct model objects change at most every 4 weeks
+    ids = [id(models[d]) for d in sorted(models)]
+    changes = sum(1 for a, b in zip(ids, ids[1:]) if a != b)
+    assert changes <= len(ids) // wr.REFIT_WEEKS + 1
