@@ -132,3 +132,6 @@ artifacts/
 # Docker local overrides
 docker-compose.override.yml
 *.tsbuildinfo
+
+# Downloaded papers (third-party PDFs; keep out of git)
+papers/
