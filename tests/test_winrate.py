@@ -86,3 +86,15 @@ def test_choose_design_rules():
     assert d["chosen"] == "baseline"   # A failed the net-excess guardrail
     d = wr.choose_design({"baseline": base, "A": a_good, "B_q10": {**b10, "ann_excess": 0.035}, "B_q20": b20})
     assert d["chosen"] == "A"
+
+
+def test_equal_within_bucket_keeps_bucket_weights():
+    df = _snap()
+    w = wr.w_bucketed(df, equal_within=True)
+    assert w.sum() == pytest.approx(1.0)
+    b = wr.buckets(df)
+    for key, idx in b.groupby(b).groups.items():
+        held = [t for t in idx if t in w.index]
+        vals = [w[t] for t in held]
+        assert max(vals) == pytest.approx(min(vals))   # equal inside the bucket
+        assert sum(vals) == pytest.approx(df.loc[idx, "mcap"].sum() / df["mcap"].sum())

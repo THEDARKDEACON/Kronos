@@ -406,6 +406,16 @@ confirms them on fresh universes.
 - **Keep B** (at the q with the highest net excess among variants whose IR ≥
   A's IR) if its net excess exceeds A's; otherwise keep A.
 
+### Amendment 1 (2026-11-28, after A/B results, before A2 is run) — step A2
+A failed (win rate 42.7% vs baseline 53.2%; IR −0.30 vs +0.40). An exploratory
+size-tercile check showed the blend's IC is similar in small, mid and large
+names (0.022 / 0.041 / 0.034), so the likely cause is concentration from
+cap-weighting inside buckets (a few mega-caps dominate). **A2** keeps A's
+buckets and bucket weights but **equal-weights the selected names within each
+bucket**. A2 is post hoc: it is evaluated once on the S&P 500 window with A's
+keep rule (vs baseline), and if kept it replaces "the chosen design" for
+steps C–E only; step C remains the deciding test.
+
 ### Step C — fresh-universe confirmation
 - Universes: S&P 400 and S&P 600 members from the Wikipedia constituent lists
   as archived (Wayback Machine) on or before 2024-06-03; membership held
@@ -535,3 +545,12 @@ Notes on stage 9:
 - Gate E: scoring 2024-06..2026-11 headlines with an LLM trained after those dates exposes the test to training-data look-ahead. Before populating `news_monthly.parquet`, amend this registration to restrict the window to months after the scoring model's training cutoff (or use anonymized text) and state which.
 - Record integrity: the stage 8–9 registrations, code and results were first committed together on 2026-11-28, so git history cannot show that the registrations preceded the runs; the dates written above are the record. Future stages: commit the registration before running.
 - Comparable scoreboards differ by window and benchmark (frozen 4-week excess: +4.78% stage 5, EW universe, 128 wk; +7.97% stage 8, 116 wk; +5.17% stage 9 vs SPY); compare numbers only within one report.
+
+### Stage 10 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-11-28 | Step A: bucketed cap-weighted construction (S&P 500, 4-week vs SPY) | win 42.7% vs baseline 53.2%; net −2.06% vs +3.68% p.a.; IR −0.30 vs +0.40 — **not kept** |
+| 2026-11-28 | Step B: agreement q=0.10 / 0.20 | win 47.6% / 42.7%; net −1.12% / −3.27%; IR −0.19 / −0.48 — not kept (A not kept) |
+| | **Decision (A/B)** | Chosen design = baseline; A2 registered as amendment 1 |
+| 2026-11-28 | Exploratory: blend 20-day IC by size tercile | small +0.022, mid +0.041, large +0.034 (no size concentration of the edge) |

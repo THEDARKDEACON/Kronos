@@ -197,7 +197,7 @@ def w_baseline(df: pd.DataFrame) -> pd.Series:
 
 
 def w_bucketed(df: pd.DataFrame, q: float = 0.20, agreement: bool = False,
-               score: Optional[pd.Series] = None) -> pd.Series:
+               score: Optional[pd.Series] = None, equal_within: bool = False) -> pd.Series:
     """
     Step A (agreement=False, q=0.2) and step B (agreement=True): within each
     sector x size bucket pick ceil(q * n) names, cap-weighted, buckets at their
@@ -219,7 +219,8 @@ def w_bucketed(df: pd.DataFrame, q: float = 0.20, agreement: bool = False,
             order_idx = list(order.index)
         pick = order_idx[:k]
         bw = g["mcap"].sum() / total
-        cw = g.loc[pick, "mcap"] / g.loc[pick, "mcap"].sum()
+        cw = (pd.Series(1.0 / len(pick), index=pick) if equal_within
+              else g.loc[pick, "mcap"] / g.loc[pick, "mcap"].sum())
         for t, w in cw.items():
             out[t] = out.get(t, 0.0) + bw * w
     return pd.Series(out)
@@ -309,6 +310,24 @@ DESIGNS = {
     "B_q10": lambda df: w_bucketed(df, q=0.10, agreement=True),
     "B_q20": lambda df: w_bucketed(df, q=0.20, agreement=True),
 }
+# Amendment 1 (post hoc, registered before running): equal weight within buckets
+DESIGNS_A2 = {"A2": lambda df: w_bucketed(df, q=0.20, equal_within=True)}
+
+
+def stage_a2():
+    u = sp500_universe()
+    base = json.loads((OUT / "ab.json").read_text())["stats"]["baseline"]
+    res = evaluate(u, DESIGNS_A2["A2"])
+    st = res["stats"]
+    keep = st["win"] > base["win"] and st["ir"] > base["ir"] and st["ann_excess"] >= base["ann_excess"]
+    res["periods"].to_parquet(OUT / "ab_periods_A2.parquet")
+    (OUT / "a2.json").write_text(json.dumps({"stats": st, "baseline": base, "keep_A2": keep}, indent=2))
+    md = ["# Stage 10 amendment 1 — A2 (equal weight within buckets), S&P 500 window", "",
+          "| Design | 4-week win rate vs SPY | Net excess p.a. | IR | Tracking error | Turnover / rebalance | Names |",
+          "|---|---|---|---|---|---|---|", _row("baseline", base), _row("A2", st), "",
+          f"**Decision:** {'keep A2 as the chosen design for steps C-E' if keep else 'A2 not kept; chosen design stays baseline'}."]
+    (OUT / "a2.md").write_text("\n".join(md) + "\n")
+    print("\n".join(md))
 
 
 def _row(name, st):
@@ -357,6 +376,7 @@ STAGES = {
     "holdout_prices": stage_holdout_prices,
     "holdout_signals": stage_holdout_signals,
     "ab": stage_ab,
+    "a2": stage_a2,
 }
 
 
