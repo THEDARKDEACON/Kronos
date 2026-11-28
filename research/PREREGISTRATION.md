@@ -554,3 +554,5 @@ Notes on stage 9:
 | 2026-11-28 | Step B: agreement q=0.10 / 0.20 | win 47.6% / 42.7%; net −1.12% / −3.27%; IR −0.19 / −0.48 — not kept (A not kept) |
 | | **Decision (A/B)** | Chosen design = baseline; A2 registered as amendment 1 |
 | 2026-11-28 | Exploratory: blend 20-day IC by size tercile | small +0.022, mid +0.041, large +0.034 (no size concentration of the edge) |
+| 2026-11-28 | Amendment 1, A2: buckets with equal weight within bucket | win 52.4% vs 53.2%; net +3.43% vs +3.68%; IR +0.43 vs +0.40; TE 7.7% vs 9.2% — **not kept** |
+| | **Decision** | Chosen design for C–E = baseline (EW top quintile). Step D adapts to it: select the baseline's k = n/5 names from the top 40% by blend, ranked by P(win), equal weight |
