@@ -618,3 +618,7 @@ Notes on stage 9:
 | 2026-12-02 | **H19** pooled 4-week net excess > 0 | +0.32% per period, t +1.45, p 0.074 — **not supported** at 5% (same sign and size as the S&P 500; survivorship: 129 of 1,001 members lack prices) |
 | 2026-12-02 | Step D on holdout | not met (S&P 600 meta win 35.3%, IR −0.00); D stays not kept |
 | | **Decision (stage 10)** | No construction or selection change. The frozen strategy's edge is directionally confirmed on fresh universes but not significant; continue to the paper run |
+| 2026-12-03 | Stage 12 (descriptive): production optimizer as configured, production rules | win 32.3% vs SPY; −13.24% p.a. excess; +2.89% p.a. vs SPY +17.03%; avg gross 15% |
+| 2026-12-03 | Stage 12: tested EW top-quintile book × macro-overlay gross | win 42.7%; −5.97% p.a.; avg gross 82%; max DD −13.9% |
+| 2026-12-03 | Stage 12: tested EW top-quintile book, fully invested (production rules otherwise) | win 51.6%; +1.31% p.a.; IR +0.15; avg gross 97%; max DD −15.9% (research book without the execution rules: +3.68%) |
+| | **Finding (stage 12)** | Production as configured is mostly cash and is not the tested strategy; the macro overlay's de-grossing cost ~7% p.a. here. Construction for the paper run to be chosen by the user before it starts |
