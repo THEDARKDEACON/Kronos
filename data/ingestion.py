@@ -51,7 +51,56 @@ def _load_pit_universe_snapshot(target_date) -> Optional[pd.DataFrame]:
     return pd.read_parquet(path)
 
 
-def get_universe(as_of_date: Optional[str] = None) -> pd.DataFrame:
+WIKI_LISTS = {
+    "sp400": "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
+    "sp600": "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies",
+}
+
+
+def _wiki_constituents(key: str, target_date) -> pd.DataFrame:
+    """Current S&P 400/600 members from Wikipedia, cached once per day."""
+    import io
+    cache_file = os.path.join(CACHE_DIR, f"{key}_universe_{target_date}.parquet")
+    if os.path.exists(cache_file):
+        return pd.read_parquet(cache_file)
+    resp = requests.get(WIKI_LISTS[key], headers={'User-Agent': 'KronosQuant/1.0 (research)'}, timeout=15)
+    resp.raise_for_status()
+    tables = pd.read_html(io.StringIO(resp.text))
+    tbl = next(t for t in tables if any("symbol" in str(c).lower() for c in t.columns))
+    sym = next(c for c in tbl.columns if "symbol" in str(c).lower())
+    sec = next((c for c in tbl.columns if "sector" in str(c).lower()), None)
+    df = pd.DataFrame({
+        "Ticker": tbl[sym].astype(str).str.strip().str.replace(".", "-", regex=False),
+        "Sector": tbl[sec].astype(str).str.strip() if sec is not None else "Unknown",
+    })
+    df = df[df["Ticker"].str.match(r"^[A-Z][A-Z0-9-]*$")].drop_duplicates("Ticker")
+    df.to_parquet(cache_file)
+    return df
+
+
+def get_universe(as_of_date: Optional[str] = None, universe: Optional[str] = None) -> pd.DataFrame:
+    """Constituents for KRONOS_UNIVERSE (default sp500).
+
+    sp1500 = current S&P 500 + S&P 400 + S&P 600 (forward-only: no historical
+    snapshots, so it refuses an as_of_date). Adds an `Index` column.
+    """
+    universe = (universe or os.getenv("KRONOS_UNIVERSE", "sp500")).lower()
+    if universe == "sp500":
+        return _get_sp500(as_of_date)
+    if universe != "sp1500":
+        raise ValueError(f"Unknown KRONOS_UNIVERSE={universe!r}; use sp500 or sp1500")
+    if as_of_date:
+        raise ValueError("sp1500 is forward-only (no point-in-time S&P 400/600 history); omit as_of_date")
+    from datetime import date as _date
+    today = _date.today()
+    frames = [_get_sp500(None).assign(Index="sp500")]
+    for key in ("sp400", "sp600"):
+        frames.append(_wiki_constituents(key, today).assign(Index=key))
+    df = pd.concat(frames, ignore_index=True).drop_duplicates("Ticker", keep="first")
+    return df.reset_index(drop=True)
+
+
+def _get_sp500(as_of_date: Optional[str] = None) -> pd.DataFrame:
     """Fetch S&P 500 constituents from Wikipedia with daily caching.
 
     Enforces strict Point-In-Time (PIT) validation if as_of_date is provided.

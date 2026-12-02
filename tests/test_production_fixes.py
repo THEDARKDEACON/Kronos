@@ -437,3 +437,14 @@ def test_frozen_schedule_runs_daily():
     from signals.blend import FROZEN_SPEC
     assert FROZEN_SPEC["rebalance_frequency"] == "daily"
     assert FROZEN_SPEC["target_refresh_weeks"] == 4
+
+
+def test_shadow_universe_cannot_trade(monkeypatch):
+    import scripts.run_production as prod
+    monkeypatch.setenv("KRONOS_UNIVERSE", "sp1500")
+    for mode in ("paper", "live"):
+        with pytest.raises(SystemExit, match="only run with KRONOS_MODE=dry"):
+            prod._check_universe_mode(mode)
+    prod._check_universe_mode("dry")                     # allowed
+    monkeypatch.setenv("KRONOS_UNIVERSE", "sp500")
+    prod._check_universe_mode("paper")                   # normal paper book unaffected

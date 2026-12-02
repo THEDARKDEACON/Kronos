@@ -135,3 +135,6 @@ docker-compose.override.yml
 
 # Downloaded papers (third-party PDFs; keep out of git)
 papers/
+
+# Stage 11 shadow book runtime state
+state_shadow_sp1500/

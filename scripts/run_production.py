@@ -503,7 +503,17 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
     return report
 
 
+def _check_universe_mode(mode: str) -> None:
+    """The S&P 1500 book is a dry-run shadow until stage 11 decides (research/PREREGISTRATION.md)."""
+    universe = os.getenv("KRONOS_UNIVERSE", "sp500").lower()
+    if universe != "sp500" and mode != "dry":
+        raise SystemExit(
+            f"KRONOS_UNIVERSE={universe} may only run with KRONOS_MODE=dry (stage 11 shadow book); got {mode!r}"
+        )
+
+
 def run_once() -> None:
+    _check_universe_mode(os.getenv("KRONOS_MODE", "dry").lower())
     if not _is_trading_day() and not _env_bool("FORCE_RUN", False):
         logger.info("Non-trading day — skipping")
         return

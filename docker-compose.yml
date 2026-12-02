@@ -16,6 +16,26 @@ services:
       - ./logs:/app/logs
     command: python3 scripts/run_production.py
 
+  # Stage 11 shadow book: frozen strategy on the S&P 1500, dry run only (never trades).
+  kronos-shadow-sp1500:
+    profiles: [shadow]
+    build: .
+    container_name: kronos-shadow-sp1500
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # environment overrides env_file: force dry mode and a separate state root
+      - PYTHONUNBUFFERED=1
+      - KRONOS_MODE=dry
+      - KRONOS_UNIVERSE=sp1500
+      - KRONOS_STATE_DIR=/app/state
+      - REBALANCE_TIME=16:30
+    volumes:
+      - ./state_shadow_sp1500:/app/state
+      - ./logs:/app/logs
+    command: python3 scripts/run_production.py
+
   dashboard-api:
     profiles: [full]
     build: .
