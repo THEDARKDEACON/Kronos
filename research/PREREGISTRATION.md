@@ -463,6 +463,31 @@ steps C–E only; step C remains the deciding test.
 Runners: `python -m research.winrate {ab,a2,holdout_universe,holdout_prices,holdout_signals,holdout,meta}`.
 Step E was withdrawn (see the stage 10 log).
 
+## Stage 11: S&P 1500 shadow book (pre-registered 2026-12-02, forward-only; no data exists yet)
+
+Motivation (decided after seeing stage 10 step C, so the holdout cannot confirm
+it): the frozen strategy showed IR ≈ 0.6 on S&P 400/600 vs 0.4 on the S&P 500;
+a wider universe gives more independent bets.
+
+- **Book:** the frozen strategy unchanged (frozen blend, optimizer, 4-week
+  target refresh, overlays) on the current S&P 500 + S&P 400 + S&P 600
+  constituents (Wikipedia lists, refreshed daily; forward-only, so membership
+  is point-in-time when recorded). `KRONOS_MODE=dry` — **no orders**. Separate
+  state directory, so it never touches the paper book's state.
+- **Start:** the same week as the paper run (`live_ic.paper_start_date`); same
+  live-IC recording (one observation per ISO week, first session).
+- **H22 (26 weeks).** Mean weekly live rank IC of the shadow book's blend > 0
+  (one-sided, NW lags 4).
+- **H23 (26 weeks, reported).** Paired weekly IC difference, S&P 1500 shadow
+  minus S&P 500 paper book, mean > 0 (one-sided, NW lags 4).
+- **Simulated net excess:** shadow target books held between refreshes,
+  costs 5 bps (S&P 500 names) / 10 bps (S&P 400) / 15 bps (S&P 600) per side,
+  vs SPY; compared with the paper book over the same weeks.
+- **Decision (≥ 26 weeks):** propose moving the paper book to the S&P 1500 only
+  if H22 holds **and** the H23 mean ≥ 0 **and** the shadow's simulated net
+  excess ≥ the paper book's. Otherwise keep the S&P 500. The stage-10 live-IC
+  gate for the paper book is unaffected.
+
 ## Test log
 
 Every test run on this data, including before this document:
