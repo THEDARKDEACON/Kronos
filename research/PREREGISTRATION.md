@@ -559,3 +559,9 @@ Notes on stage 9:
 | 2026-11-28 | Step D: walk-forward meta-labeling, S&P 500 (72 weeks from 2025-06-30) | win 50.0% vs baseline 51.5%; net +0.08% vs +4.75% p.a.; IR −0.04 vs +0.51 — **not kept** (S&P 500 condition failed; holdout reported for completeness) |
 | 2026-11-28 | Step E: LLM momentum check | **Withdrawn by the user before any data was collected** (no LLM in the trading process); collector removed. No result. |
 | 2026-11-28 | Step C amendment (before any holdout outcome) | Holdout signals moved from the laptop to the HPC (waam-hpc, GPU 1) at the user's request. All 128 Mondays are generated on the HPC (laptop partial output discarded); code checksums identical on both machines; reproducibility checked by an HPC rerun sample. Survivorship: 872 of 1,001 members have yfinance prices (840 usable). |
+| 2026-12-02 | Step C reproducibility (3 Mondays rerun on the HPC) | max |diff| 0, corr 1.000000 — condition met |
+| 2026-12-02 | Step C, S&P 400 baseline vs IJH | win 54.8%; net +4.04% p.a.; IR +0.62 |
+| 2026-12-02 | Step C, S&P 600 baseline vs IJR | win 62.1%; net +4.17% p.a.; IR +0.61 |
+| 2026-12-02 | **H19** pooled 4-week net excess > 0 | +0.32% per period, t +1.45, p 0.074 — **not supported** at 5% (same sign and size as the S&P 500; survivorship: 129 of 1,001 members lack prices) |
+| 2026-12-02 | Step D on holdout | not met (S&P 600 meta win 35.3%, IR −0.00); D stays not kept |
+| | **Decision (stage 10)** | No construction or selection change. The frozen strategy's edge is directionally confirmed on fresh universes but not significant; continue to the paper run |
