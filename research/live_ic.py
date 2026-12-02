@@ -91,29 +91,46 @@ def evaluate_live_ic(
         out["reasons"].append(f"{n}/{min_weeks} weeks settled")
         return out
 
-    mean = out["mean_ic"]
-    se_bt = bt_std / np.sqrt(n)
-    floor = bt_mean - float(cfg.get("stop_shortfall_se", 2.0)) * se_bt
-    out["stop_floor"] = float(floor)
-    status = CONTINUE
+    # Judge only at check weeks (every `check_every_weeks` from min_weeks; 1 = weekly).
+    # A stop or confirmation at an earlier check stays in force (sequential test).
+    every = max(1, int(cfg.get("check_every_weeks", 1)))
+    checks = list(range(min_weeks, n + 1, every))
+    status, reasons, judged_at = CONTINUE, [], checks[-1]
+    for k in checks:
+        status, reasons, floor = _judge(ics.iloc[:k], cfg)
+        judged_at = k
+        if status in (STOP, CONFIRMED):
+            break
+    out["status"] = status
+    out["judged_at_week"] = judged_at
+    out["stop_floor"] = floor
+    out["next_check_week"] = None if status in (STOP, CONFIRMED) else judged_at + every
+    out["reasons"] = [f"judged at week {judged_at}: {r}" for r in reasons]
+    return out
+
+
+def _judge(ics: pd.Series, cfg: Dict):
+    """Stage-10 rules on the first k weekly ICs. Returns (status, reasons, stop_floor)."""
+    k = len(ics)
+    mean = float(ics.mean())
+    sd = float(ics.std(ddof=1)) if k > 1 else 0.0
+    t = mean / (sd / np.sqrt(k)) if sd > 0 else None
+    bt_mean = float(cfg.get("backtest_mean_ic", 0.029))
+    bt_std = float(cfg.get("backtest_ic_std", 0.145))
+    shortfall = float(cfg.get("stop_shortfall_se", 2.0))
+    floor = bt_mean - shortfall * bt_std / np.sqrt(k)
+    status, reasons = CONTINUE, []
     if mean < floor:
         status = STOP
-        out["reasons"].append(
-            f"mean IC {mean:+.4f} < {floor:+.4f} (backtest {bt_mean:+.3f} - "
-            f"{cfg.get('stop_shortfall_se', 2.0)} SE): inconsistent with the backtest"
-        )
-    if n >= int(cfg.get("stop_nonpositive_after_weeks", 26)) and mean <= 0:
+        reasons.append(f"mean IC {mean:+.4f} < {floor:+.4f} (backtest {bt_mean:+.3f} - {shortfall} SE): "
+                       "inconsistent with the backtest")
+    if k >= int(cfg.get("stop_nonpositive_after_weeks", 26)) and mean <= 0:
         status = STOP
-        out["reasons"].append(f"mean IC {mean:+.4f} <= 0 after {n} weeks")
-    if (
-        status != STOP
-        and n >= int(cfg.get("confirm_after_weeks", 52))
-        and out["t_stat"] is not None
-        and out["t_stat"] >= float(cfg.get("confirm_t_stat", 2.0))
-    ):
+        reasons.append(f"mean IC {mean:+.4f} <= 0 after {k} weeks")
+    if (status != STOP and k >= int(cfg.get("confirm_after_weeks", 52)) and t is not None
+            and t >= float(cfg.get("confirm_t_stat", 2.0))):
         status = CONFIRMED
-        out["reasons"].append(f"live t-stat {out['t_stat']:.2f} >= {cfg.get('confirm_t_stat', 2.0)}")
+        reasons.append(f"live t-stat {t:.2f} >= {cfg.get('confirm_t_stat', 2.0)}")
     if status == CONTINUE:
-        out["reasons"].append("consistent with backtest so far; keep collecting")
-    out["status"] = status
-    return out
+        reasons.append("consistent with backtest so far; keep collecting")
+    return status, reasons, float(floor)

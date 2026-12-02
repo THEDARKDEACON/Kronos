@@ -31,6 +31,7 @@ live_ic:
   # Weekly IC is noisy: after 13 weeks the standard error is ~0.04, so early
   # stages can only catch a broken signal. Confirmation needs ~1.5-2 years.
   min_weeks: 13                   # before this: collecting
+  check_every_weeks: 13           # judge only at weeks 13, 26, 39, ... (amended 2026-12-03, before paper start)
   stop_shortfall_se: 2.0          # weeks >= 13: stop if mean < backtest_mean - 2 * backtest_std / sqrt(n)
   stop_nonpositive_after_weeks: 26  # weeks >= 26: also stop if mean <= 0
   confirm_after_weeks: 52

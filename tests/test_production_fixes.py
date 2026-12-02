@@ -462,3 +462,16 @@ def test_vix_spike_check_uses_the_analysed_date(monkeypatch):
     seen.clear()
     det.should_halt_trading()
     assert seen == [datetime(2024, 6, 3)]
+
+
+def test_live_ic_judges_only_at_quarterly_checks():
+    from research.live_ic import evaluate_live_ic
+    cfg = {**LIVE_CFG, "check_every_weeks": 13}
+    # Fine for 26 weeks, then four terrible weeks: not judged until week 39
+    vals = [0.05] * 26 + [-0.9] * 4
+    r = evaluate_live_ic(_ic_history(vals), cfg)
+    assert r["status"] == "continue" and r["judged_at_week"] == 26 and r["next_check_week"] == 39
+    # A stop at an earlier check stays in force even if later weeks recover
+    vals = [-0.06] * 13 + [0.5] * 20
+    r = evaluate_live_ic(_ic_history(vals), cfg)
+    assert r["status"] == "stop" and r["judged_at_week"] == 13 and r["next_check_week"] is None

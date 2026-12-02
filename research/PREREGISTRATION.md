@@ -508,6 +508,14 @@ Decision: before paper trading starts, the production construction should match 
 construction whose backtest is known; the user chooses between them from this report.
 A gate-checking schedule is simulated alongside (`research/gate_sim.py`).
 
+**Gate amendment (2026-12-03, before paper trading started; no live data exists):** the
+live-IC gate is judged only at weeks 13, 26, 39, … (`check_every_weeks: 13`), and a stop or
+confirmation at a check stays in force. Simulation (`research/gate_sim.py`, 20,000 paths):
+weekly checking wrongly stops a strategy with the backtest's IC 28% of the time within two
+years; quarterly 21%. The week-26 "mean IC ≤ 0" rule causes most wrongful stops (moving it
+to week 52 would cut them to 12% while stopping a zero-edge strategy within two years 70%
+vs 76% of the time) — left unchanged pending the user's decision.
+
 ## Test log
 
 Every test run on this data, including before this document:
