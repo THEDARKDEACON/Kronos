@@ -27,6 +27,22 @@ docker compose up -d                      # runner only
 docker compose --profile full up -d       # + dashboard API on 127.0.0.1:8000
 ```
 
+### Laptop GPU host (systemd user timers)
+
+Kronos needs a GPU for this schedule (~5 min on the laptop RTX 3050 vs ~46 min on CPU
+for the S&P 500). `deploy/systemd/` holds two oneshot services with timers in New York
+time (daylight saving handled by systemd):
+
+| Timer | When (America/New_York) | What |
+|---|---|---|
+| `kronos-paper.timer` | Mon–Fri 15:30 | Paper book (`KRONOS_MODE` from `.env`); trades only on refresh / de-risk days |
+| `kronos-shadow-sp1500.timer` | Mon–Fri 16:30 | Stage 11 S&P 1500 shadow book, dry run only |
+
+Both force `DATA_VENDOR=yfinance`, share a GPU lock, log to `logs/*_timer.log`, and can wake
+the laptop from suspend. `./scripts/install_timers.sh shadow` enables only the dry shadow book;
+`./scripts/install_timers.sh` also enables the paper book (starts paper trading). Timers run while
+you are logged in; `loginctl enable-linger $USER` lets them run when logged out.
+
 ### Operating notes
 
 - **Schedule:** fires at `rebalance.time_et` on the first NYSE session of each

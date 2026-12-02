@@ -1,0 +1,13 @@
+# 15:30 New York time on weekdays (DST handled by systemd). run_once skips NYSE holidays.
+# 30-minute buffer before the 16:00 close; a late run is blocked by the market-open gate.
+[Unit]
+Description=Kronos paper book, weekdays 15:30 America/New_York
+
+[Timer]
+OnCalendar=Mon..Fri 15:30 America/New_York
+WakeSystem=true
+# No catch-up runs after missed slots: a late paper run would only be blocked after the close.
+Persistent=false
+
+[Install]
+WantedBy=timers.target
