@@ -488,6 +488,26 @@ a wider universe gives more independent bets.
   excess ≥ the paper book's. Otherwise keep the S&P 500. The stage-10 live-IC
   gate for the paper book is unaffected.
 
+## Stage 12: production-construction expectation backtest (descriptive, 2026-12-03)
+
+Not a hypothesis test: it sets expectations for the paper run and checks that the
+production book is the strategy that was tested. Replays `pipeline.core.run_pipeline`
+(frozen blend, optimizer, macro overlay, regime halt) on the saved weekly signals with
+`run_production`'s execution rules (4-week refresh, drawdown ladder, turnover limiter,
+off-cycle rules), cached macro/VIX data as of each date, 5 bps, vs SPY. Three
+constructions: `optimizer` (production as configured), `ew_quintile_overlay` (the tested
+research book scaled by the overlay's gross target) and `ew_quintile_full`.
+
+Found while building it (before the run): (1) `should_halt_trading` read VIX as of *now*,
+so any replay saw today's VIX — fixed to use the analysed date; (2) as configured, the
+optimizer invests ~9–18% of capital because its L2 penalty (0.1) dwarfs the blend's
+IC-scaled expected returns (~0.1% per 5 days); without L2 it hits the gross cap with ~20
+names at the 5% cap. Either way the production book differs from the tested book.
+
+Decision: before paper trading starts, the production construction should match a
+construction whose backtest is known; the user chooses between them from this report.
+A gate-checking schedule is simulated alongside (`research/gate_sim.py`).
+
 ## Test log
 
 Every test run on this data, including before this document:

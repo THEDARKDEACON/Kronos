@@ -448,3 +448,17 @@ def test_shadow_universe_cannot_trade(monkeypatch):
     prod._check_universe_mode("dry")                     # allowed
     monkeypatch.setenv("KRONOS_UNIVERSE", "sp500")
     prod._check_universe_mode("paper")                   # normal paper book unaffected
+
+
+def test_vix_spike_check_uses_the_analysed_date(monkeypatch):
+    """Regression: should_halt_trading fetched VIX as of 'now', so backtests saw today's spikes."""
+    from datetime import datetime
+    import risk.regime_detector as rd
+    seen = []
+    det = rd.UnifiedRegimeDetector()
+    monkeypatch.setattr(det.vol_detector, "fetch_vix_data",
+                        lambda as_of_date=None: (seen.append(as_of_date), pd.Series([12.0] * 10))[1])
+    det.analyze_current_regime(returns_df=None, as_of_date=datetime(2024, 6, 3))
+    seen.clear()
+    det.should_halt_trading()
+    assert seen == [datetime(2024, 6, 3)]

@@ -307,6 +307,7 @@ class UnifiedRegimeDetector:
         )
         
         self.current_metrics = metrics
+        self._as_of = as_of_date  # should_halt_trading must read VIX as of the same date
         return metrics
     
     def get_risk_adjustment_factors(self, metrics: Optional[RegimeMetrics] = None) -> Dict[str, float]:
@@ -375,7 +376,8 @@ class UnifiedRegimeDetector:
 
         # VIX spike (>50% increase in 5 trading days) — fetch series, don't rely on in-memory history
         try:
-            vix_series = self.vol_detector.fetch_vix_data()
+            # As of the analysed date (None = now). Without it, a backtest read today's VIX.
+            vix_series = self.vol_detector.fetch_vix_data(as_of_date=getattr(self, "_as_of", None))
             if vix_series is not None and len(vix_series) >= 6:
                 vix_now = float(vix_series.iloc[-1])
                 vix_5d_ago = float(vix_series.iloc[-6])
