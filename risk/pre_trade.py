@@ -69,11 +69,13 @@ def check_pre_trade(
     if limits.require_market_open and not is_market_open_ny():
         reasons.append("US equity market is closed")
 
+    current_weights = current_weights or {}
     for sym, w in target_weights.items():
-        if abs(w) > limits.max_single_name_weight + 1e-6:
+        # Only block a name pushed above the cap; trimming an oversized (drifted)
+        # position is risk-reducing even if it stays above the cap.
+        if abs(w) > limits.max_single_name_weight + 1e-6 and abs(w) > abs(current_weights.get(sym, 0.0)) + 1e-9:
             reasons.append(f"{sym} weight {w:.4f} > max {limits.max_single_name_weight}")
 
-    current_weights = current_weights or {}
     all_syms = set(target_weights) | set(current_weights)
     turnover = sum(abs(target_weights.get(s, 0.0) - current_weights.get(s, 0.0)) for s in all_syms)
     # Only exposure-adding turnover is limited; reductions are always allowed so

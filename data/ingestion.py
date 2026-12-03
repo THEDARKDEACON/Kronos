@@ -182,6 +182,73 @@ def get_fundamentals(universe_df: pd.DataFrame, as_of_date: Optional[str] = None
         df.to_parquet(cache_file)
     return df
 
+RETRY_CHUNK = 50
+ADJUST_TOLERANCE = 0.002   # relative close mismatch on overlap days that triggers a full re-fetch
+
+
+def _fetch_with_retry(provider, tickers: List[str], start_ts, end_ts, retries: int = 2,
+                      pause: float = 5.0) -> Dict[str, pd.DataFrame]:
+    """Bulk fetch, then retry missing tickers in small chunks (Yahoo throttles large requests)."""
+    import time as _time
+    fetched = dict(provider.fetch_ohlcv(tickers, start_ts, end_ts) or {})
+    for attempt in range(1, retries + 1):
+        missing = [t for t in tickers if t not in fetched or fetched[t] is None or fetched[t].empty]
+        if not missing:
+            break
+        print(f"   [Retry {attempt}] {len(missing)} tickers missing; refetching in chunks of {RETRY_CHUNK}")
+        _time.sleep(pause * attempt)
+        for i in range(0, len(missing), RETRY_CHUNK):
+            part = provider.fetch_ohlcv(missing[i:i + RETRY_CHUNK], start_ts, end_ts) or {}
+            fetched.update({t: df for t, df in part.items() if df is not None and not df.empty})
+    return fetched
+
+
+def _get_live_ohlcv(tickers: List[str], lookback_days: int) -> Dict[str, pd.DataFrame]:
+    """
+    Live runs: a rolling cache (independent of date and ticker count) updated with
+    only the recent days. A ticker whose cached closes disagree with fresh ones on
+    the overlap (split/dividend re-adjustment) gets its full history re-fetched.
+    """
+    vendor = get_active_vendor().replace("=", "_").replace(",", "")
+    path = os.path.join(CACHE_DIR, f"ohlcv_live_{vendor}.parquet")
+    now = pd.Timestamp.now()
+    full_start = now - pd.Timedelta(days=lookback_days + 150)
+    cached: Dict[str, pd.DataFrame] = {}
+    if os.path.exists(path):
+        master = pd.read_parquet(path)
+        cached = {t: g.drop(columns=["Ticker"]).sort_values("timestamps").reset_index(drop=True)
+                  for t, g in master.groupby("Ticker")}
+    provider = get_data_provider()
+    have = [t for t in tickers if t in cached and len(cached[t])]
+    refetch = [t for t in tickers if t not in have]
+    out: Dict[str, pd.DataFrame] = {}
+    if have:
+        inc_start = min(cached[t]["timestamps"].max() for t in have) - pd.Timedelta(days=7)
+        print(f"   [Live cache] {len(have)} cached; fetching {inc_start.date()}..{now.date()}")
+        fresh = _fetch_with_retry(provider, have, inc_start, now)
+        for t in have:
+            old, new = cached[t], fresh.get(t)
+            if new is None or new.empty:
+                out[t] = old          # stale but kept; flagged by the age check downstream
+                continue
+            ov = old.merge(new, on="timestamps", suffixes=("_old", "_new"))
+            if len(ov) and (ov["close_new"] / ov["close_old"] - 1).abs().max() > ADJUST_TOLERANCE:
+                refetch.append(t)     # history was re-adjusted (split / dividend)
+                continue
+            out[t] = (pd.concat([old, new], ignore_index=True)
+                      .drop_duplicates(subset=["timestamps"], keep="last")
+                      .sort_values("timestamps").reset_index(drop=True))
+    if refetch:
+        print(f"   [Live cache] full history for {len(refetch)} tickers")
+        full = _fetch_with_retry(provider, refetch, full_start, now)
+        out.update({t: df.sort_values("timestamps").reset_index(drop=True) for t, df in full.items() if not df.empty})
+    out = {t: df[df["timestamps"] >= full_start].reset_index(drop=True) for t, df in out.items()}
+    keep = {**{t: df for t, df in cached.items() if t not in out}, **out}
+    if keep:
+        pd.concat([df.assign(Ticker=t) for t, df in keep.items()], ignore_index=True).to_parquet(path)
+    return {t: out[t] for t in tickers if t in out}
+
+
 def get_historical_ohlcv(tickers: List[str], as_of_date: Optional[str] = None, lookback_days: int = 400, incremental: bool = True) -> Dict[str, pd.DataFrame]:
     """
     Fetch historical OHLCV data with intelligent caching and incremental updates.
@@ -195,7 +262,9 @@ def get_historical_ohlcv(tickers: List[str], as_of_date: Optional[str] = None, l
     if not tickers:
         print("Warning: Ticker list is empty. Skipping OHLCV fetch.")
         return {}
-        
+    if as_of_date is None and incremental:
+        return _get_live_ohlcv(tickers, lookback_days)
+
     target_ts = pd.Timestamp(as_of_date) if as_of_date else pd.Timestamp.now()
     vendor = get_active_vendor().replace("=", "_").replace(",", "")
     # M-11: include ticker count, lookback, and vendor in key

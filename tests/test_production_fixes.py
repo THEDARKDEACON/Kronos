@@ -488,3 +488,12 @@ def test_frozen_book_equal_weight_top_fifth():
     assert list(book.index) == [f"T{i}" for i in range(49, 39, -1)]
     assert book["Weight"].sum() == pytest.approx(1.0) and book["Weight"].nunique() == 1
     assert (book["Sector"] == "Tech").all() and (book["Position"] == "LONG").all()
+
+
+def test_name_cap_never_blocks_trimming_a_drifted_position():
+    limits = PreTradeLimits(require_market_open=False)
+    # Drifted to 12%, trimmed to 8%: still above the 5% cap but reducing -> allowed
+    assert check_pre_trade({"A": 0.08}, current_weights={"A": 0.12}, equity=10_000, limits=limits).ok
+    # Raising a name above the cap is still blocked
+    res = check_pre_trade({"A": 0.08}, current_weights={"A": 0.03}, equity=10_000, limits=limits)
+    assert not res.ok and any("A weight" in r for r in res.reasons)
