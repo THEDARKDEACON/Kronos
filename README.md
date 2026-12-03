@@ -363,7 +363,8 @@ Three screens: **Live Pipeline**, **Backtest Results**, **Research Analysis**.
 | `state/cache/latest_snapshot.json` | KPIs, regime, trading_status, provenance |
 | `state/cache/ensemble_weights.json` | Signal weights (blend: kronos / momentum) |
 | `state/cache/halt_state.json` | Manual halt latch |
-| `state/cache/equity_history.json` | Equity peak for the drawdown ladder |
+| `state/cache/drawdown_peak.json` | Equity peak for the drawdown ladder |
+| `state/cache/equity_history.json` | Dashboard equity series (Alpaca portfolio history) |
 | `state/KILL_SWITCH` | Create this file to block all execution |
 | `state/audit/audit.jsonl` | Append-only operator audit log |
 

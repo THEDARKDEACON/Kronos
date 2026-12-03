@@ -53,7 +53,7 @@ you are logged in; `loginctl enable-linger $USER` lets them run when logged out.
 - **Kill switch:** `touch state/KILL_SWITCH` blocks all execution (the file lives on
   the host because `./state` is mounted).
 - **Drawdown ladder:** at -10% gross is halved; at -15% the book is **sold to cash**
-  and stays flat until you reset `peak` in `state/cache/equity_history.json`.
+  and stays flat until you reset `peak` in `state/cache/drawdown_peak.json`.
 - **Dashboard controls** need `DASHBOARD_API_KEY`; without it halt/resume return 503.
 - **Daily runs, 4-week target refresh** (stage 5 decision): the pipeline runs every
   trading day (signals, live IC, drawdown ladder, kill switch, VIX halt). The target

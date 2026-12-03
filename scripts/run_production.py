@@ -72,7 +72,9 @@ from risk.pre_trade import (
 
 LATEST_POSITIONS = CACHE_DIR / "latest_positions.parquet"
 STANDING_TARGET = CACHE_DIR / "standing_target.json"
-EQUITY_HISTORY = CACHE_DIR / "equity_history.json"
+# Drawdown-ladder peak. Its own file: equity_history.json belongs to the dashboard
+# (Alpaca portfolio-history series) and the two formats used to overwrite each other.
+DRAWDOWN_STATE = CACHE_DIR / "drawdown_peak.json"
 
 
 def _broker_weights(broker) -> dict:
@@ -149,18 +151,18 @@ def _append_trades(execution_report) -> None:
 
 
 def _load_equity_peak() -> tuple[float, float]:
-    if not EQUITY_HISTORY.exists():
+    if not DRAWDOWN_STATE.exists():
         return 0.0, 0.0
     try:
-        data = json.loads(EQUITY_HISTORY.read_text())
+        data = json.loads(DRAWDOWN_STATE.read_text())
         return float(data.get("current", 0)), float(data.get("peak", 0))
     except Exception:
         return 0.0, 0.0
 
 
 def _save_equity(current: float, peak: float) -> None:
-    EQUITY_HISTORY.parent.mkdir(parents=True, exist_ok=True)
-    EQUITY_HISTORY.write_text(json.dumps({"current": current, "peak": peak, "ts": datetime.now().isoformat()}))
+    DRAWDOWN_STATE.parent.mkdir(parents=True, exist_ok=True)
+    DRAWDOWN_STATE.write_text(json.dumps({"current": current, "peak": peak, "ts": datetime.now().isoformat()}))
 
 
 def _check_alpha_monitor() -> None:
@@ -439,10 +441,10 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
         _save_equity(equity, peak)
         if mult <= 0:
             # Flatten (sells only). Stays flat on later runs until the peak in
-            # equity_history.json is reset by hand.
+            # drawdown_peak.json is reset by hand.
             _send_alert(
                 f"Drawdown ladder: flattening book, manual reset required "
-                f"(equity={equity:.0f} peak={peak:.0f}; reset peak in {EQUITY_HISTORY})"
+                f"(equity={equity:.0f} peak={peak:.0f}; reset peak in {DRAWDOWN_STATE})"
             )
             append_audit("drawdown_flatten", {"equity": equity, "peak": peak}, actor="production")
             target_weights = {}

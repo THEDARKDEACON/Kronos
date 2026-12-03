@@ -38,6 +38,12 @@ def _isolate_state_dir(tmp_path, monkeypatch):
     except Exception:
         pass
     try:
+        import dashboard.live_data as ld   # equity series from Alpaca: never write the real file
+        monkeypatch.setattr(ld, "CACHE_DIR", cache)
+        monkeypatch.setattr(ld, "EQUITY_HISTORY_PATH", cache / "equity_history.json")
+    except Exception:
+        pass
+    try:
         import risk.pre_trade as pt
         monkeypatch.setattr(pt, "KILL_SWITCH_FILE", state / "KILL_SWITCH")
     except Exception:

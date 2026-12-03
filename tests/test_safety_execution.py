@@ -49,7 +49,7 @@ def env(monkeypatch, tmp_path):
     FakeEngine.calls = []
     created = []
     monkeypatch.setenv("REQUIRE_MARKET_OPEN", "0")
-    monkeypatch.setattr(prod, "EQUITY_HISTORY", tmp_path / "equity_history.json")
+    monkeypatch.setattr(prod, "DRAWDOWN_STATE", tmp_path / "drawdown_peak.json")
     monkeypatch.setattr(prod, "STANDING_TARGET", tmp_path / "standing_target.json")
     monkeypatch.setattr(prod, "load_halt_state", lambda: {"halted": False})
     monkeypatch.setattr(prod, "get_tracker", lambda: None)
@@ -61,7 +61,7 @@ def env(monkeypatch, tmp_path):
         broker = FakeBroker(equity, positions)
         monkeypatch.setattr(prod, "create_broker", lambda *a, **k: (created.append(1), broker)[1])
         monkeypatch.setattr(prod, "_select_target", lambda result: (dict(standing), adopted, complete))
-        (tmp_path / "equity_history.json").write_text(json.dumps({"current": equity, "peak": peak}))
+        (tmp_path / "drawdown_peak.json").write_text(json.dumps({"current": equity, "peak": peak}))
         return created
 
     return setup
