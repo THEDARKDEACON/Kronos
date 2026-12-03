@@ -98,12 +98,12 @@ def weekly_pipeline(dates: List[pd.Timestamp]) -> Dict[pd.Timestamp, dict]:
     return out
 
 
-CONSTRUCTIONS = ("optimizer", "ew_quintile_overlay", "ew_quintile_full")
+CONSTRUCTIONS = ("production", "ew_quintile_overlay", "ew_quintile_full")
 
 
 def target_weights(run: dict, construction: str) -> Dict[str, float]:
-    """optimizer = production as configured; ew_* = the tested research book (top fifth by blend score)."""
-    if construction == "optimizer":
+    """production = what the pipeline returns as configured; ew_* = the tested research book."""
+    if construction == "production":
         return dict(run["weights"])
     sc = pd.Series(run["scores"]).sort_values(ascending=False)
     top = sc.index[: max(1, len(sc) // 5)]
@@ -112,7 +112,7 @@ def target_weights(run: dict, construction: str) -> Dict[str, float]:
 
 
 def simulate(runs: Dict[pd.Timestamp, dict], px: pd.DataFrame, spy: pd.Series, offset: int,
-             construction: str = "optimizer") -> pd.DataFrame:
+             construction: str = "production") -> pd.DataFrame:
     """Weekly book with run_production's execution rules, refreshing every 4th week from `offset`."""
     from risk.pre_trade import PreTradeLimits, drawdown_gross_multiplier, limit_turnover
     from scripts.run_production import _should_trade
@@ -210,7 +210,7 @@ def main():
     for label, key, fmt in rows:
         md.append(f"| {label} | " + " | ".join(fmt.format(stats[c][key]) for c in CONSTRUCTIONS) + " |")
     md += ["", f"Weeks with a regime halt: {halts} of {len(runs)}. Pipeline errors: {len(errors)}. Regimes: {regimes}.",
-           "optimizer = production as configured; ew_quintile_overlay = tested research book scaled by the overlay's "
+           "production = the pipeline's book as configured; ew_quintile_overlay = tested research book scaled by the overlay's "
            "gross target; ew_quintile_full = tested research book fully invested."]
     (OUT / "report.md").write_text("\n".join(md) + "\n")
     print("\n".join(md))

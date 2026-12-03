@@ -622,3 +622,4 @@ Notes on stage 9:
 | 2026-12-03 | Stage 12: tested EW top-quintile book × macro-overlay gross | win 42.7%; −5.97% p.a.; avg gross 82%; max DD −13.9% |
 | 2026-12-03 | Stage 12: tested EW top-quintile book, fully invested (production rules otherwise) | win 51.6%; +1.31% p.a.; IR +0.15; avg gross 97%; max DD −15.9% (research book without the execution rules: +3.68%) |
 | | **Finding (stage 12)** | Production as configured is mostly cash and is not the tested strategy; the macro overlay's de-grossing cost ~7% p.a. here. Construction for the paper run to be chosen by the user before it starts |
+| 2026-12-03 | **Decisions (user, before paper start)** | (1) Frozen blend construction = tested EW top-quintile book, fully invested (`FROZEN_SPEC` construction `ew_top_quintile`, gross 1.0); optimizer and macro-overlay gross cuts not used; regime halts, drawdown ladder, turnover limiter kept. (2) Live-IC gate: "mean ≤ 0" stop applies from week 52 (was 26); quarterly checks |

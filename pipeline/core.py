@@ -413,22 +413,32 @@ def run_pipeline(
     else:
         port_mode = cfg.get("portfolio", {}).get("mode", "long_only")
 
-    cons = PortfolioConstraints.from_config({"mode": port_mode, "gross_target": gross_target})
-    if verbose:
-        logger.info("7. Portfolio optimization (mode=%s, kelly_cap=%.2f)...", port_mode, cons.kelly_fraction_cap)
-
-    portfolio = construct_portfolio(
-        signals_df=final_signals,
-        fundamentals_df=fundamentals_df,
-        ohlcv_dict=ohlcv_dict,
-        prev_weights=prev_weights,
-        constraints=cons,
-        exposure_multiplier=exposure_multiplier,
-        gross_target=gross_target,
-        beta_target=beta_target,
-        use_kelly_criterion=use_kelly,
-        kelly_fraction=cons.kelly_fraction_cap,
-    )
+    if blend_mode:
+        # Frozen blend: the tested equal-weight book, fully invested (stage 12). The macro
+        # overlay's gross target and the regime exposure multiplier are reported, not applied;
+        # regime halts, the drawdown ladder and the turnover limiter still apply at execution.
+        from signals.blend import frozen_book
+        portfolio = frozen_book(final_signals, fundamentals_df)
+        applied_gross = float(portfolio["Weight"].sum())
+        if verbose:
+            logger.info("7. Frozen book: %d names equal weight, gross %.2f", len(portfolio), applied_gross)
+    else:
+        cons = PortfolioConstraints.from_config({"mode": port_mode, "gross_target": gross_target})
+        if verbose:
+            logger.info("7. Portfolio optimization (mode=%s, kelly_cap=%.2f)...", port_mode, cons.kelly_fraction_cap)
+        portfolio = construct_portfolio(
+            signals_df=final_signals,
+            fundamentals_df=fundamentals_df,
+            ohlcv_dict=ohlcv_dict,
+            prev_weights=prev_weights,
+            constraints=cons,
+            exposure_multiplier=exposure_multiplier,
+            gross_target=gross_target,
+            beta_target=beta_target,
+            use_kelly_criterion=use_kelly,
+            kelly_fraction=cons.kelly_fraction_cap,
+        )
+        applied_gross = gross_target * exposure_multiplier
     if portfolio.empty:
         raise RuntimeError("Portfolio optimization returned empty result")
 
@@ -448,7 +458,7 @@ def run_pipeline(
         macro_regime=macro_regime,
         ensemble_weights=ensemble_weights,
         run_id=run_id,
-        gross_target=gross_target * exposure_multiplier,
+        gross_target=applied_gross,
         beta_target=beta_target,
         train_cutoff_label=train_cutoff_label,
     )

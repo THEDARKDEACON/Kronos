@@ -43,6 +43,13 @@ FROZEN_SPEC = {
     "kronos_weight": 0.5,
     "momentum_weight": 0.5,
     "assumed_ic": 0.02,  # below the measured 0.029 on purpose
+    # Construction (stage 12, user decision 2026-12-03): the tested research book —
+    # equal-weight top fifth by blend score, fully invested. The CVXPY optimizer and
+    # the macro overlay's gross cuts are NOT used for the frozen blend (as configured
+    # the optimizer held ~15% gross; the overlay cost ~7% p.a. in the replay).
+    "construction": "ew_top_quintile",
+    "top_fraction": 0.20,
+    "gross": 1.0,
     "vol_window": 60,
 }
 
@@ -125,3 +132,21 @@ def kronos_momentum_blend(
     )
     out.index.name = "Ticker"
     return out.sort_values("Score", ascending=False)
+
+
+def frozen_book(signals: pd.DataFrame, fundamentals_df: Optional[pd.DataFrame] = None,
+                spec: Optional[Dict] = None) -> pd.DataFrame:
+    """Equal-weight top fraction of names by blend Score, summing to the frozen gross."""
+    spec = {**FROZEN_SPEC, **(spec or {})}
+    sc = signals["Score"].dropna().sort_values(ascending=False)
+    k = max(1, int(len(sc) * spec["top_fraction"]))
+    top = sc.index[:k]
+    sector = (fundamentals_df["Sector"].reindex(top).fillna("Unknown")
+              if fundamentals_df is not None and "Sector" in fundamentals_df else pd.Series("Unknown", index=top))
+    out = pd.DataFrame({
+        "Sector": sector.values,
+        "Weight": spec["gross"] / k,
+        "Position": "LONG",
+        "Predicted_Return": signals["Predicted_Return"].reindex(top).values,
+    }, index=pd.Index(top, name="Ticker"))
+    return out

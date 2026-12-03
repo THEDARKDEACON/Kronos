@@ -184,8 +184,11 @@ def test_pipeline_blend_mode_wiring(monkeypatch):
     news.assert_not_called()
     fetch_fund.assert_not_called()  # sectors come from the universe snapshot
     assert len(result.safe_tickers) == len(names)
-    sig = captured["signals_df"]
-    assert {"Score", "Predicted_Return", "Kronos_Score", "Momentum_12_1"} <= set(sig.columns)
+    assert not captured  # the optimizer is not used for the frozen blend (stage 12)
+    assert {"Score", "Predicted_Return", "Kronos_Score", "Momentum_12_1"} <= set(result.signals.columns)
+    w = result.portfolio["Weight"]
+    assert len(w) == len(result.signals) // 5 and w.sum() == pytest.approx(1.0) and w.nunique() == 1
+    assert result.gross_target == pytest.approx(1.0)
     assert result.ensemble_weights == {"kronos": 0.5, "momentum_12_1": 0.5}
 
 
@@ -475,3 +478,13 @@ def test_live_ic_judges_only_at_quarterly_checks():
     vals = [-0.06] * 13 + [0.5] * 20
     r = evaluate_live_ic(_ic_history(vals), cfg)
     assert r["status"] == "stop" and r["judged_at_week"] == 13 and r["next_check_week"] is None
+
+
+def test_frozen_book_equal_weight_top_fifth():
+    from signals.blend import frozen_book
+    sig = pd.DataFrame({"Score": np.arange(50, dtype=float), "Predicted_Return": 0.001}, index=[f"T{i}" for i in range(50)])
+    fund = pd.DataFrame({"Sector": "Tech"}, index=sig.index)
+    book = frozen_book(sig, fund)
+    assert list(book.index) == [f"T{i}" for i in range(49, 39, -1)]
+    assert book["Weight"].sum() == pytest.approx(1.0) and book["Weight"].nunique() == 1
+    assert (book["Sector"] == "Tech").all() and (book["Position"] == "LONG").all()
