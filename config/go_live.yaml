@@ -23,7 +23,7 @@ paper_gate:
 
 live_ic:
   column: ensemble                # frozen blend; "kronos" = Kronos alone (reported)
-  paper_start_date: null          # YYYY-MM-DD of the first scheduled paper run; earlier rows ignored
+  paper_start_date: "2026-12-03"  # first scheduled paper run (15:30 ET); earlier rows ignored
   # From state/experiments/kronos_oos_eval.md (128 weeks, 2024-06..2026-11)
   backtest_mean_ic: 0.029
   backtest_ic_std: 0.145
