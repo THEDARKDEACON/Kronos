@@ -27,6 +27,18 @@ class OrderSide(Enum):
     SELL = "sell"
 
 
+def round_limit_price(price: float, side: "OrderSide") -> float:
+    """
+    Round a limit price to a valid US equity tick (Reg NMS 612: $0.01 at or above
+    $1, $0.0001 below). Buys round up and sells round down, so the order stays at
+    least as marketable as the unrounded price.
+    """
+    from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+    tick = Decimal("0.01") if price >= 1.0 else Decimal("0.0001")
+    mode = ROUND_CEILING if side == OrderSide.BUY else ROUND_FLOOR
+    return float((Decimal(repr(float(price))) / tick).to_integral_value(rounding=mode) * tick)
+
+
 @dataclass
 class Order:
     symbol: str
@@ -483,6 +495,13 @@ class ExecutionEngine:
                 else:
                     shares = int(trade_value / current_price)
 
+                # Brokers reject one order that flips a position through zero (Alpaca:
+                # "insufficient qty available"). Close it now; a later run opens the
+                # other side as it finishes the move to target.
+                held = current_positions[symbol].quantity if symbol in current_positions else 0.0
+                if held and (held + shares) * held < 0:
+                    shares = -held
+
                 if abs(shares) >= (0.0001 if allow_fractional else 1):
                     side = OrderSide.BUY if shares > 0 else OrderSide.SELL
                     if use_vwap:
@@ -491,10 +510,11 @@ class ExecutionEngine:
                     elif use_limit:
                         order_type = OrderType.LIMIT
                         # Buy above mid, sell below mid within tolerance
-                        limit_price = (
+                        limit_price = round_limit_price(
                             current_price * (1 + limit_tol)
                             if side == OrderSide.BUY
-                            else current_price * (1 - limit_tol)
+                            else current_price * (1 - limit_tol),
+                            side,
                         )
                     else:
                         order_type = OrderType.MARKET

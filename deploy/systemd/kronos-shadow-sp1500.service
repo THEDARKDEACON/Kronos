@@ -10,7 +10,8 @@ WorkingDirectory=%h/Downloads/Kronos
 Environment=PYTHONUNBUFFERED=1 PYTHONWARNINGS=ignore
 Environment=KRONOS_MODE=dry KRONOS_UNIVERSE=sp1500 DATA_VENDOR=yfinance
 Environment=KRONOS_STATE_DIR=%h/Downloads/Kronos/state_shadow_sp1500
-ExecStart=/usr/bin/flock -w 3600 %t/kronos-gpu.lock %h/Downloads/Kronos/.venv/bin/python scripts/run_production.py --once
+# Blocks idle/lid suspend for the run: a suspend froze the 2026-12-08 run for 43 h.
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:idle:handle-lid-switch --who=kronos --why="Kronos pipeline run" --mode=block /usr/bin/flock -w 3600 %t/kronos-gpu.lock %h/Downloads/Kronos/.venv/bin/python scripts/run_production.py --once
 StandardOutput=append:%h/Downloads/Kronos/logs/shadow_timer.log
 StandardError=append:%h/Downloads/Kronos/logs/shadow_timer.log
 TimeoutStartSec=7200

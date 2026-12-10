@@ -365,6 +365,36 @@ def _mark_target_complete(done: bool) -> None:
 DERISK_TOLERANCE = 0.02  # trade off-cycle when gross exposure exceeds target by > 2% of equity
 
 
+MAX_RUN_SECONDS = 3600
+_RUN_STARTED: tuple[float, str] | None = None  # (wall-clock time, New York date) at run start
+
+
+def _mark_run_start() -> None:
+    global _RUN_STARTED
+    import pandas as pd
+    _RUN_STARTED = (time.time(), str(pd.Timestamp.now(tz="America/New_York").date()))
+
+
+def _run_too_old() -> str | None:
+    """
+    Why this run must not trade, or None. Wall-clock time counts a laptop suspend
+    (systemd's TimeoutStartSec does not), so signals computed before a sleep are never
+    traded on a later day or in a later session.
+    """
+    if _RUN_STARTED is None:
+        return None
+    import pandas as pd
+    started, ny_date = _RUN_STARTED
+    elapsed = time.time() - started
+    limit = float(os.getenv("MAX_RUN_SECONDS", MAX_RUN_SECONDS))
+    today = str(pd.Timestamp.now(tz="America/New_York").date())
+    if today != ny_date:
+        return f"stale run: started on {ny_date}, now {today} (New York)"
+    if elapsed > limit:
+        return f"stale run: {elapsed / 60:.0f} min since start > {limit / 60:.0f} min"
+    return None
+
+
 def _should_trade(adopted: bool, complete: bool, mult: float,
                   current: dict, target: dict) -> tuple[bool, str]:
     """
@@ -389,6 +419,16 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
 
     if tracker:
         tracker.start_step("execution", mode_label)
+
+    # Before target selection: a stale run neither adopts its target nor trades
+    late = _run_too_old()
+    if late:
+        logger.warning("Execution skipped: %s", late)
+        _send_alert(f"Execution skipped: {late}")
+        append_audit("stale_run_blocked", {"reason": late}, actor="production")
+        if tracker:
+            tracker.skip_step("execution", late)
+        return None
 
     # Chosen before the dry/halt exits so the refresh schedule advances in every mode
     target_weights, adopted, complete = _select_target(result)
@@ -515,6 +555,7 @@ def _check_universe_mode(mode: str) -> None:
 
 
 def run_once() -> None:
+    _mark_run_start()
     _check_universe_mode(os.getenv("KRONOS_MODE", "dry").lower())
     if not _is_trading_day() and not _env_bool("FORCE_RUN", False):
         logger.info("Non-trading day — skipping")

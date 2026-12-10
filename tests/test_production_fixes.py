@@ -7,6 +7,13 @@ import pytest
 from risk.pre_trade import PreTradeLimits, _split_turnover, check_pre_trade, limit_turnover
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_bars_are_fresh(monkeypatch):
+    """Synthetic OHLCV here ends in 2025; the live freshness check has its own tests."""
+    import pipeline.core as core
+    monkeypatch.setattr(core, "_fresh_share", lambda d, now=None: (1.0, pd.Timestamp("2025-01-01")))
+
+
 # --- Turnover limiting -------------------------------------------------------
 
 def _turnover(a, b):

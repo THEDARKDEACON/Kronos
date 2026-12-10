@@ -90,13 +90,20 @@ class YFinanceProvider(MarketDataProvider):
 
         ohlcv_dict: Dict[str, pd.DataFrame] = {}
         for ticker in tickers:
-            if len(tickers) == 1:
+            # group_by="ticker" gives (ticker, field) columns, for one ticker too in
+            # yfinance >= 0.2.48; a failed download can come back empty or flat.
+            if hasattr(data.columns, "levels"):
+                if ticker in data.columns.get_level_values(0):
+                    df = data[ticker]
+                elif ticker in data.columns.get_level_values(-1):
+                    df = data.xs(ticker, axis=1, level=-1)
+                else:
+                    continue
+            elif len(tickers) == 1:
                 df = data
             else:
-                try:
-                    df = data[ticker].dropna() if hasattr(data.columns, "levels") else data.dropna()
-                except KeyError:
-                    continue
+                continue
+            df = df.dropna(how="all")
 
             if len(df) == 0:
                 continue
@@ -110,7 +117,9 @@ class YFinanceProvider(MarketDataProvider):
                     "Volume": "volume",
                 }
             )
-            df = df[["open", "high", "low", "close", "volume"]].copy()
+            if not {"open", "high", "low", "close", "volume"} <= set(df.columns):
+                continue
+            df = df[["open", "high", "low", "close", "volume"]].dropna().copy()
             df = df[df.index <= end_date]
             df["timestamps"] = df.index
             df["amount"] = df["close"] * df["volume"]

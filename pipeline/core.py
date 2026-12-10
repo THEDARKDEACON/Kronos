@@ -63,6 +63,23 @@ class PipelineResult:
     train_cutoff_label: Optional[str] = None
 
 
+def _fresh_share(ohlcv_dict: Dict[str, pd.DataFrame], now=None) -> tuple[float, pd.Timestamp]:
+    """Share of tickers whose last bar is on or after the previous NYSE session."""
+    import pandas_market_calendars as mcal
+    today = pd.Timestamp(now or pd.Timestamp.now(tz="America/New_York")).tz_localize(None).normalize()
+    sessions = mcal.get_calendar("NYSE").valid_days(today - pd.Timedelta(days=10), today - pd.Timedelta(days=1))
+    expected = pd.Timestamp(sessions[-1]).tz_localize(None).normalize()
+    fresh = 0
+    for df in ohlcv_dict.values():
+        if df is None or not len(df) or "timestamps" not in df.columns:
+            continue
+        last = pd.Timestamp(df["timestamps"].max())
+        if last.tzinfo is not None:
+            last = last.tz_localize(None)
+        fresh += last.normalize() >= expected
+    return fresh / max(len(ohlcv_dict), 1), expected
+
+
 def _ohlcv_to_returns(
     ohlcv_dict: Dict[str, pd.DataFrame],
     as_of_date: Optional[str] = None,
@@ -256,6 +273,15 @@ def run_pipeline(
                 f"OHLCV coverage {coverage:.0%} ({len(ohlcv_dict)}/{len(safe_tickers)}) "
                 f"< {BLEND_MIN_OHLCV_COVERAGE:.0%}; check DATA_VENDOR and API keys"
             )
+        if as_of_date is None:
+            # A vendor outage leaves the rolling cache days old: Kronos would forecast
+            # from stale bars and the IC tracker would file them under today's date.
+            fresh, expected = _fresh_share(ohlcv_dict)
+            if fresh < BLEND_MIN_OHLCV_COVERAGE:
+                raise RuntimeError(
+                    f"OHLCV freshness {fresh:.0%} of tickers have a bar on or after "
+                    f"{expected.date()} (< {BLEND_MIN_OHLCV_COVERAGE:.0%}); data vendor outage?"
+                )
 
     if tracker:
         tracker.complete_step("data_ingestion", f"{len(ohlcv_dict)} tickers · {_vendor_detail()}")
