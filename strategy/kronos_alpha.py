@@ -48,7 +48,9 @@ class KronosAlphaGenerator:
         sample_count: Optional[int] = None,
         temperature: float = 1.0,
         top_p: float = 0.9,
+        model_path: Optional[str] = None,
     ):
+        """model_path: a local fine-tuned predictor checkpoint (research only; stage 14)."""
         import torch as _torch
 
         if device is None:
@@ -82,7 +84,9 @@ class KronosAlphaGenerator:
         if KRONOS_AVAILABLE:
             logger.info("Loading Kronos-%s...", model_size)
             self.tokenizer = KronosTokenizer.from_pretrained("NeoQuasar/Kronos-Tokenizer-base")
-            self.model = Kronos.from_pretrained(f"NeoQuasar/Kronos-{model_size}")
+            self.model = Kronos.from_pretrained(model_path or f"NeoQuasar/Kronos-{model_size}")
+            if model_path:
+                logger.info("Predictor weights from %s", model_path)
             self.model = self.model.to(self.device)
             self.model.eval()
 
