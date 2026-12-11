@@ -567,6 +567,15 @@ start date. Newey-West SE with 4 lags (same as H19).
 - **H21**: long window, EAR IC > 0 (names with EAR only).
 - Per-universe win rate vs benchmark, net excess p.a., IR, turnover; the OOS-window ICs of RM and EAR.
 
+### Amendment 1 (2026-12-11, before any stage-13 metric was computed)
+As registered, RM is identically zero: OLS residuals with an intercept sum to zero over
+the window they were fitted on. Blitz et al. avoid this by fitting over 36 months and
+summing over 12-1 months, but the OOS price files start 2022-08 (~440 rows before
+2024-06). So RM is redefined on the same rows (i−252, i−21]:
+RM = Σ (r_t − β̂ m_t) / σ̂_e = n·α̂ / σ̂_e, i.e. the scaled market-model alpha over the
+formation window: stock momentum net of its beta-implied market move, per unit of
+idiosyncratic vol. Everything else is unchanged.
+
 ### Decision rule
 - Holm-supported H22 → build that candidate as a dry shadow book next to the paper book.
   No change to the paper book before a paper-gate review.
