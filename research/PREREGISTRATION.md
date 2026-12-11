@@ -707,3 +707,5 @@ Notes on stage 9:
 | | **Decision (stage 13)** | All three candidates rejected; no shadow book, no "watch" (H20/H21 fail). `FROZEN_SPEC` and the paper book unchanged |
 
 Stage 13: `state/experiments/stage13/report.md` (`python -m research.stage13 test`).
+| 2026-12-11 | Rule-cost replay (exploratory, `research/rule_cost.py`) | No rules +3.70%; all rules with the daily limiter (production) +1.68%; absolute ladder alone −11.9% (sold the April 2025 bottom, stays flat without a manual reset); relative ladder alone +3.58%; all rules with the relative ladder +3.25%. Max DD −15.9% in every variant |
+| | **Decision (user, 2026-12-11, paper run day 2)** | Drawdown ladder measured on equity / SPY (`config/strategy.yaml` `drawdown_basis: relative`), same 10% / 15% thresholds; falls back to absolute if SPY is unavailable. No ladder event had occurred in the paper run before the change |

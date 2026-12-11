@@ -71,6 +71,8 @@ def simulate(runs, px, spy, offset, halts=True, ladder=True, limiter="weekly"):
     hold: Dict[str, float] = {}
     standing = None
     equity = peak = 1.0
+    spy_lvl = 1.0
+    rel_peak = 1.0
     rows = []
 
     def step(hold, d0, d1):
@@ -90,7 +92,10 @@ def simulate(runs, px, spy, offset, halts=True, ladder=True, limiter="weekly"):
         halted = halts and run["halt"]
         target = None
         if standing is not None and not halted:
-            mult = drawdown_gross_multiplier(equity, peak)[0] if ladder else 1.0
+            if ladder == "relative":
+                mult = drawdown_gross_multiplier(equity / spy_lvl, rel_peak)[0]
+            else:
+                mult = drawdown_gross_multiplier(equity, peak)[0] if ladder else 1.0
             target = {} if mult <= 0 else {t: w * mult for t, w in standing.items()}
             off_target = sum(abs(target.get(t, 0) - hold.get(t, 0)) for t in set(target) | set(hold)) > 1e-9
             if adopted or (mult < 1.0 and off_target) or (not adopted and getattr(simulate, "_pending", False)):
@@ -119,6 +124,8 @@ def simulate(runs, px, spy, offset, halts=True, ladder=True, limiter="weekly"):
         spy_r = float(spy.loc[b] / spy.loc[a] - 1)
         equity *= 1 + book
         peak = max(peak, equity)
+        spy_lvl *= 1 + spy_r
+        rel_peak = max(rel_peak, equity / spy_lvl)
         rows.append({"start": a, "offset": offset, "book": book, "spy": spy_r,
                      "gross": sum(hold.values()), "traded": traded})
     simulate._pending = False
@@ -133,6 +140,8 @@ VARIANTS = {
     "+ daily turnover limiter only": dict(halts=False, ladder=False, limiter="daily"),
     "all rules, weekly limiter (stage 12)": dict(halts=True, ladder=True, limiter="weekly"),
     "all rules, daily limiter (production)": dict(halts=True, ladder=True, limiter="daily"),
+    "+ relative ladder only": dict(halts=False, ladder="relative", limiter="off"),
+    "all rules, relative ladder, daily limiter": dict(halts=True, ladder="relative", limiter="daily"),
 }
 
 

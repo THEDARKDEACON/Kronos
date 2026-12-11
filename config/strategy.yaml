@@ -47,6 +47,10 @@ macro_overlay:
   risk_off_gross: 0.6
   recession_gross: 0.4
 
+# Ladder on equity / SPY (relative), not absolute equity: decided 2026-12-11 after
+# research/rule_cost.py showed the absolute ladder selling the beta-1 book at the April 2025 bottom.
+drawdown_basis: relative        # relative | absolute
+drawdown_benchmark: SPY
 drawdown_ladder:
   - threshold: 0.10
     gross_multiplier: 0.5

@@ -61,7 +61,10 @@ def env(monkeypatch, tmp_path):
         broker = FakeBroker(equity, positions)
         monkeypatch.setattr(prod, "create_broker", lambda *a, **k: (created.append(1), broker)[1])
         monkeypatch.setattr(prod, "_select_target", lambda result: (dict(standing), adopted, complete))
-        (tmp_path / "drawdown_peak.json").write_text(json.dumps({"current": equity, "peak": peak}))
+        # Benchmark pinned at 1.0, so the relative ladder sees the same drawdown as the absolute one
+        monkeypatch.setattr(prod, "_benchmark_price", lambda sym: 1.0)
+        (tmp_path / "drawdown_peak.json").write_text(json.dumps({"current": equity, "peak": peak,
+                                                                 "rel_current": equity, "rel_peak": peak}))
         return created
 
     return setup
@@ -105,3 +108,37 @@ def test_no_drawdown_at_target_does_not_trade(env):
     env(100_000, 100_000, held, {"AAA": 0.5, "BBB": 0.5})
     assert prod._execute_portfolio(_result(), "paper", "run", None) is None
     assert FakeEngine.calls == []
+
+
+def _bench(monkeypatch, price):
+    monkeypatch.setattr(prod, "_benchmark_price", lambda sym: price)
+    monkeypatch.setattr(prod, "_drawdown_basis", lambda: ("relative", "SPY"))
+
+
+def test_relative_ladder_ignores_market_wide_selloff(env, monkeypatch, tmp_path):
+    held = {"AAA": _pos("AAA", 40_000), "BBB": _pos("BBB", 40_000)}
+    env(80_000, 100_000, held, {"AAA": 0.5, "BBB": 0.5})              # book -20%...
+    _bench(monkeypatch, 400.0)                                         # ...and SPY 500 -> 400 (-20%)
+    (tmp_path / "drawdown_peak.json").write_text(json.dumps({"peak": 100_000, "rel_peak": 100_000 / 500}))
+    assert prod._execute_portfolio(_result(), "paper", "run", None) is None   # at target, no cut
+    assert FakeEngine.calls == []
+    st = json.loads((tmp_path / "drawdown_peak.json").read_text())
+    assert st["basis"] == "relative" and st["rel_peak"] == pytest.approx(200.0)
+
+
+def test_relative_ladder_flattens_on_underperformance(env, monkeypatch, tmp_path):
+    held = {"AAA": _pos("AAA", 50_000), "BBB": _pos("BBB", 50_000)}
+    env(100_000, 100_000, held, {"AAA": 0.5, "BBB": 0.5})             # book flat...
+    _bench(monkeypatch, 590.0)                                         # ...while SPY 500 -> 590 (-15.3% relative)
+    (tmp_path / "drawdown_peak.json").write_text(json.dumps({"peak": 100_000, "rel_peak": 100_000 / 500}))
+    report = prod._execute_portfolio(_result(), "paper", "run", None)
+    assert FakeEngine.calls == [{}] and report["trade_reason"] == "drawdown flatten"
+
+
+def test_relative_ladder_falls_back_to_absolute(env, monkeypatch, tmp_path):
+    held = {"AAA": _pos("AAA", 50_000), "BBB": _pos("BBB", 50_000)}
+    env(100_000, 119_000, held, {"AAA": 0.5, "BBB": 0.5})
+    _bench(monkeypatch, None)
+    prod._execute_portfolio(_result(), "paper", "run", None)
+    assert FakeEngine.calls == [{}]
+    assert json.loads((tmp_path / "drawdown_peak.json").read_text())["basis"] == "absolute"

@@ -150,19 +150,75 @@ def _append_trades(execution_report) -> None:
     fills_df.to_parquet(trades_path)
 
 
-def _load_equity_peak() -> tuple[float, float]:
+def _load_drawdown_state() -> dict:
     if not DRAWDOWN_STATE.exists():
-        return 0.0, 0.0
+        return {}
     try:
-        data = json.loads(DRAWDOWN_STATE.read_text())
-        return float(data.get("current", 0)), float(data.get("peak", 0))
+        return json.loads(DRAWDOWN_STATE.read_text())
     except Exception:
-        return 0.0, 0.0
+        return {}
 
 
-def _save_equity(current: float, peak: float) -> None:
+def _load_equity_peak() -> tuple[float, float]:
+    data = _load_drawdown_state()
+    return float(data.get("current", 0) or 0), float(data.get("peak", 0) or 0)
+
+
+def _save_equity(current: float, peak: float, **extra) -> None:
     DRAWDOWN_STATE.parent.mkdir(parents=True, exist_ok=True)
-    DRAWDOWN_STATE.write_text(json.dumps({"current": current, "peak": peak, "ts": datetime.now().isoformat()}))
+    DRAWDOWN_STATE.write_text(json.dumps({"current": current, "peak": peak, **extra,
+                                          "ts": datetime.now().isoformat()}))
+
+
+def _drawdown_basis() -> tuple[str, str]:
+    try:
+        from config.loader import load_strategy_config
+        cfg = load_strategy_config()
+        return str(cfg.get("drawdown_basis", "absolute")).lower(), str(cfg.get("drawdown_benchmark", "SPY"))
+    except Exception:
+        return "absolute", "SPY"
+
+
+def _benchmark_price(symbol: str) -> float | None:
+    """Latest benchmark price (intraday during the session); None if unavailable."""
+    try:
+        import yfinance as yf
+        df = yf.download(symbol, period="5d", progress=False, auto_adjust=True)
+        close = df["Close"]
+        close = close.iloc[:, 0] if hasattr(close, "columns") else close
+        price = float(close.dropna().iloc[-1])
+        return price if price > 0 else None
+    except Exception as exc:
+        logger.warning("Benchmark %s price unavailable: %s", symbol, exc)
+        return None
+
+
+def _ladder_drawdown(equity: float) -> tuple[float, float, float, str]:
+    """
+    (value, peak, multiplier, basis) for the drawdown ladder; updates drawdown_peak.json.
+
+    relative basis (stage-13 follow-up, 2026-12-11): value = equity / benchmark price, so
+    the ladder reacts to the strategy losing against SPY, not to market-wide selloffs that
+    a beta-1 long-only book shares (an absolute ladder sold the book at the April 2025
+    bottom; research/rule_cost.py). Falls back to absolute if the benchmark is unavailable.
+    """
+    state = _load_drawdown_state()
+    abs_peak = max(float(state.get("peak", 0) or 0), equity)
+    basis, bench = _drawdown_basis()
+    px = _benchmark_price(bench) if basis == "relative" else None
+    if basis == "relative" and px:
+        rel = equity / px
+        rel_peak = max(float(state.get("rel_peak", 0) or 0), rel)
+        mult, _ = drawdown_gross_multiplier(rel, rel_peak)
+        _save_equity(equity, abs_peak, rel_current=rel, rel_peak=rel_peak, benchmark=bench,
+                     benchmark_price=px, basis="relative")
+        return rel, rel_peak, mult, "relative"
+    if basis == "relative":
+        _send_alert(f"Drawdown ladder: {bench} price unavailable; using the absolute ladder this run")
+    mult, _ = drawdown_gross_multiplier(equity, abs_peak)
+    extra = {k: state[k] for k in ("rel_current", "rel_peak", "benchmark") if k in state}
+    _save_equity(equity, abs_peak, basis="absolute", **extra)
+    return equity, abs_peak, mult, "absolute"
 
 
 def _check_alpha_monitor() -> None:
@@ -474,19 +530,17 @@ def _execute_portfolio(result, mode: str, run_id: str, prev_weights: dict | None
 
     # Drawdown ladder
     mult = 1.0
-    cur_eq, peak = _load_equity_peak()
     if equity > 0:
-        peak = max(peak, equity)
-        mult, need_reset = drawdown_gross_multiplier(equity, peak if peak > 0 else equity)
-        _save_equity(equity, peak)
+        value, peak, mult, basis = _ladder_drawdown(equity)
         if mult <= 0:
             # Flatten (sells only). Stays flat on later runs until the peak in
-            # drawdown_peak.json is reset by hand.
+            # drawdown_peak.json is reset by hand (rel_peak on the relative basis).
             _send_alert(
-                f"Drawdown ladder: flattening book, manual reset required "
-                f"(equity={equity:.0f} peak={peak:.0f}; reset peak in {DRAWDOWN_STATE})"
+                f"Drawdown ladder ({basis}): flattening book, manual reset required "
+                f"(value={value:.4g} peak={peak:.4g}; reset the peak in {DRAWDOWN_STATE})"
             )
-            append_audit("drawdown_flatten", {"equity": equity, "peak": peak}, actor="production")
+            append_audit("drawdown_flatten", {"equity": equity, "value": value, "peak": peak, "basis": basis},
+                         actor="production")
             target_weights = {}
         elif mult < 1.0:
             logger.warning("Drawdown ladder: scaling targets by %.2f", mult)
