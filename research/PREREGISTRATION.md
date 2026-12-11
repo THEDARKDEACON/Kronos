@@ -516,6 +516,64 @@ years; quarterly 21%. The week-26 "mean IC ≤ 0" rule causes most wrongful stop
 to week 52 would cut them to 12% while stopping a zero-edge strategy within two years 70%
 vs 76% of the time) — left unchanged pending the user's decision.
 
+## Stage 13: new edge candidates (pre-registered 2026-12-11, before any stage-13 metric was computed)
+
+Goal: find a change to the frozen book that adds net excess return. Three candidates,
+each judged against the frozen baseline (EW top fifth by the Kronos + 12-1 momentum
+rank blend, 4-week holds). No result here changes `FROZEN_SPEC` or the running paper
+book. A supported candidate becomes a dry shadow book, and is considered for the paper
+book only at a paper-gate review. Code: `research/stage13.py`.
+
+Before this registration the only stage-13-related computation was the exploratory
+rule-cost replay (`research/rule_cost.py`, 2026-12-11). It toggled execution rules on
+the frozen book and computed none of the signals below.
+
+### Data (all already on disk unless stated)
+- OOS / trading windows: S&P 500 (PIT members, saved Kronos signals, 2024-06-03..2026-11-09,
+  benchmark SPY) and the stage-10 holdouts S&P 400 / S&P 600 (static Wayback membership,
+  HPC Kronos signals, benchmarks IJH / IJR). Prices as in `research/winrate.py`.
+- Long window (signal-level tests, no Kronos): S&P 500 PIT members, closes 2008-11..2024-06
+  (`macro_control/closes_long.parquet`), SPY from `macro_closes.parquet`; Mondays 2010-01-04..2024-05-13.
+- Earnings releases: 8-K filings with Item 2.02. S&P 500 from `finbert/filings.parquet`; for S&P
+  400/600 the same EDGAR submissions index is fetched for the holdout tickers (new download,
+  dates and items only, before any candidate is evaluated).
+
+### Signals (known at the signal Monday's close, row i)
+- **RM, residual momentum** (Blitz, Huij & Martens 2011, market-model version): daily simple
+  returns over rows (i−252, i−21]; OLS on the universe benchmark's daily returns
+  (SPY / IJH / IJR); RM = sum of residuals / std of residuals. At least 200 valid days, else missing.
+- **EAR, earnings-announcement return** (Chan, Jegadeesh & Lakonishok 1996; Brandt et al. 2008):
+  for the latest Item 2.02 filing, reaction session s = the filing day if accepted before 16:00
+  New York time on a session day, else the next session. EAR = (P[s+1]/P[s−1] − 1) −
+  (B[s+1]/B[s−1] − 1). Used only if s+1 ≤ i and i − s ≤ 63 rows, else missing.
+
+### Candidates (weights; everything else equals the baseline)
+- **V1 resmom**: blend = pct-rank(Kronos Score) + pct-rank(RM); RM replaces 12-1 momentum.
+- **V2 ear**: blend = pct-rank(Kronos) + pct-rank(12-1 mom) + pct-rank(EAR), equal weights;
+  names with missing EAR get rank 0.5.
+- **V3 buffer**: baseline ranking. Names already held stay while their blend pct-rank ≥ 0.70
+  (if more than n//5 qualify, keep the n//5 with the highest blend). Fill with the
+  highest-ranked unheld names up to n//5. Equal weight.
+
+### Primary hypotheses (one-sided, Holm across H22a–c at α = 0.05)
+For each candidate: 4-week net excess return (5 bps per side, 4 staggered starts, the
+`research/winrate.py` evaluator) minus the baseline's, per period, averaged over offsets
+by start date. Per universe, then pooled as the mean of S&P 500, S&P 400 and S&P 600 by
+start date. Newey-West SE with 4 lags (same as H19).
+- **H22a**: V1 − baseline > 0. **H22b**: V2 − baseline > 0. **H22c**: V3 − baseline > 0.
+
+### Secondary (reported; Holm within the family)
+- **H20**: long window, weekly Spearman IC with the next-20-session return, RM IC − 12-1 mom IC > 0.
+- **H21**: long window, EAR IC > 0 (names with EAR only).
+- Per-universe win rate vs benchmark, net excess p.a., IR, turnover; the OOS-window ICs of RM and EAR.
+
+### Decision rule
+- Holm-supported H22 → build that candidate as a dry shadow book next to the paper book.
+  No change to the paper book before a paper-gate review.
+- Not supported → rejected, whatever the point estimates. If H20/H21 hold and all three
+  universes point the same way, note it as "watch" only.
+- Combinations of candidates are exploratory and labelled as such.
+
 ## Test log
 
 Every test run on this data, including before this document:
