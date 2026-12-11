@@ -692,3 +692,18 @@ Notes on stage 9:
 | 2026-12-03 | **Decisions (user, before paper start)** | (1) Frozen blend construction = tested EW top-quintile book, fully invested (`FROZEN_SPEC` construction `ew_top_quintile`, gross 1.0); optimizer and macro-overlay gross cuts not used; regime halts, drawdown ladder, turnover limiter kept. (2) Live-IC gate: "mean ≤ 0" stop applies from week 52 (was 26); quarterly checks |
 | 2026-12-03 | Stage 12 re-run on commit 53f8d93 (HPC) | production book now reproduces the tested EW book exactly: win 51.6% vs SPY, +1.31% p.a., IR +0.15, max DD −15.9%, 95 names, gross 97% — the paper run's expectation |
 | 2026-12-03 | Pre-start checks | Safety tests pass (kill switch, ladder 10%/15%, no churn); end-to-end dry runs pass (paper: 90 names EW, 100% gross; shadow: 295 names). **Paper run and stage 11 shadow book start 2026-12-03** (`live_ic.paper_start_date`); the paper account's 61 legacy positions (incl. shorts) are closed by the first run |
+
+### Stage 13 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-11 | Holdout earnings index (EDGAR Item 2.02) | 13,971 filings for 845 of 1,003 holdout tickers (no current CIK for the rest → EAR missing, rank 0.5) |
+| 2026-12-11 | Baseline reproduction | S&P 500 / 400 / 600: +3.68% / +4.04% / +4.17% p.a., win 53.2% / 54.8% / 62.1% — identical to stage 10 |
+| 2026-12-11 | **H22a** V1 resmom − baseline, pooled | +0.10% p.a. (t +0.08, p 0.468, Holm 1.000); 500 −0.65%, 400 +1.22%, 600 −0.27% — **not supported** |
+| 2026-12-11 | **H22b** V2 ear − baseline, pooled | −2.72% p.a. (t −1.59, p 0.944, Holm 1.000); negative in all three universes — **not supported** |
+| 2026-12-11 | **H22c** V3 buffer − baseline, pooled | −0.19% p.a. (t −0.26, p 0.604, Holm 1.000); turnover per rebalance 0.98 → 0.70 — **not supported** |
+| 2026-12-11 | H20 (long window 2010–2024, 750 wk): RM IC − mom IC | +0.0018 (t +0.36, Holm p 0.721) — not supported; mom IC +0.0038, RM +0.0057 |
+| 2026-12-11 | H21: EAR 20-session IC | +0.0012 (t +0.27, Holm p 0.721) — not supported |
+| | **Decision (stage 13)** | All three candidates rejected; no shadow book, no "watch" (H20/H21 fail). `FROZEN_SPEC` and the paper book unchanged |
+
+Stage 13: `state/experiments/stage13/report.md` (`python -m research.stage13 test`).
