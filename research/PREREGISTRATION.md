@@ -583,6 +583,53 @@ idiosyncratic vol. Everything else is unchanged.
   universes point the same way, note it as "watch" only.
 - Combinations of candidates are exploratory and labelled as such.
 
+## Stage 14: bigger and fine-tuned Kronos (pre-registered 2026-12-11, before any stage-14 data, training or signal)
+
+Kronos-large is not public (NeoQuasar publishes mini, small and base; `NeoQuasar/Kronos-large`
+returns 401), so the largest testable model is **Kronos-base** (102M parameters vs small's 25M).
+Two upgrades are compared with the frozen Kronos-small in the frozen blend. No result here
+changes `FROZEN_SPEC` or the paper book. A supported arm becomes a dry shadow book.
+Code: `research/kronos_finetune.py`, `research/stage14.py`.
+
+### Arms (all signals generated on the HPC, GPU 0, one code path)
+Settings are the frozen spec: 10 samples, T 1.0, top-p 0.9, 400-row context, 5-day horizon,
+per-ticker seeds, Mondays 2024-06-03..2026-11-09, S&P 500 (PIT members) and the stage-10
+S&P 400/600 holdout.
+- **S** (control): Kronos-small, pretrained, regenerated on GPU 0. The laptop S&P 500 signals are
+  not used: HPC and laptop samples differ, so every arm comes from one machine.
+- **B**: Kronos-base, pretrained, same tokenizer (Kronos-Tokenizer-base).
+- **F**: Kronos-small with the predictor fine-tuned; the tokenizer is frozen.
+
+### Fine-tuning protocol (F), fixed before any training
+- Data: daily OHLCV (yfinance, auto-adjusted; amount = close × volume, as at inference) for every
+  ticker in the S&P 500 PIT snapshots, 2008-01-01..2024-05-24. S&P 400/600 data is not used.
+- Samples: windows of 406 rows (400 context + 5 + 1), normalized with the first 400 rows' mean/std
+  and clipped at ±5, as `KronosPredictor` does at inference. Time features as `calc_time_stamps`.
+- Split by target date. Training windows end on or before 2023-05-31. Validation windows end in
+  2023-06-01..2024-05-24, and validation loss is the next-token loss on the last 5 positions only
+  (the forecast horizon). No row on or after 2024-05-28 is ever a training input or target.
+- AdamW (β 0.9/0.95, weight decay 0.1), peak learning rate 4e-5 (the repo's daily-panel setting),
+  OneCycle; batch 32; epochs of 2,000 steps, at most 10. Validation on a fixed 4,000-window sample
+  after each epoch. Keep the best checkpoint; stop after 2 epochs without improvement. Seed 100.
+
+### Primary hypotheses (one-sided, Holm across H23–H24 at α = 0.05)
+The stage-13 evaluator: the blend (pct-rank Kronos Score + pct-rank 12-1 momentum, EW top fifth,
+4-week holds, 4 staggered starts, 5 bps per side), with the arm's Score in place of S's. Paired
+difference in 4-week net excess per period vs the S-arm blend, averaged over offsets by start
+date, pooled as the mean over S&P 500 / 400 / 600, Newey-West SE with 4 lags.
+- **H23**: blend(B) − blend(S) > 0.
+- **H24**: blend(F) − blend(S) > 0.
+
+### Secondary (reported; Holm within the family)
+- Kronos Score alone: weekly Spearman IC with the 5-day forward return, arm − S, pooled (NW 4).
+- Per-universe stats (win rate, net excess, IR) per arm. The S arm's agreement with the original
+  signals (Score correlation). F's best epoch and validation loss vs the pretrained model's.
+
+### Decision rule
+- Holm-supported H23/H24 → dry shadow book with that model. For B, also measure production
+  inference time on the laptop GPU (base is ~4× small). No paper-book change before a gate review.
+- Not supported → rejected. Kronos-large is retested only if it is ever released.
+
 ## Test log
 
 Every test run on this data, including before this document:
