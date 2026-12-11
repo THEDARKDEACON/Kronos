@@ -630,6 +630,61 @@ date, pooled as the mean over S&P 500 / 400 / 600, Newey-West SE with 4 lags.
   inference time on the laptop GPU (base is ~4× small). No paper-book change before a gate review.
 - Not supported → rejected. Kronos-large is retested only if it is ever released.
 
+## Stage 15: FinBERT earnings-release event strategy (pre-registered 2026-12-11, before any stage-15 metric, holdout text or holdout tone)
+
+Stage 6 found that FinBERT tone of Item 2.02 press releases predicts the entry-session
+open-to-close move (H8, IC +0.021) and the 5-session move (IC +0.025) on the S&P 500. This stage
+turns that into a tradable rule, picks its form on the S&P 500 (already seen in stage 6) and tests
+the one chosen form on S&P 400/600 releases that have never been scored. Nothing here changes the
+paper book. Code: `research/stage15.py`.
+
+### Events and signal (both universes, same code)
+- Events: Item 2.02 8-Ks accepted before 09:30 ET (entry = that day's session, or the next one) or
+  at/after 16:00 ET (entry = the next session); intraday releases excluded (stage 6 `entry_index`).
+- Tone: the stage-3 FinBERT tone (ProsusAI/finbert, EX-99 press-release sentences cleaned by
+  `extract_sentences`, mean P(positive) − P(negative)), unchanged code.
+- Tone percentile: share of the same universe's events whose entry date is in
+  [entry − 91 calendar days, entry − 1 day] with a lower tone. Needs ≥ 200 such events, else the
+  event is skipped. **Top** = percentile ≥ 0.80; **bottom** = percentile ≤ 0.20.
+- Returns from yfinance auto-adjusted opens and closes, market-adjusted with SPY over the same
+  window (entry open → exit close). Cost: 10 bps per side on each stock leg (20 bps round trip);
+  the SPY hedge leg is not charged.
+
+### Variants (selected on the S&P 500)
+- **LS1**: long top, short bottom; hold entry open → entry close.
+- **LS5**: long top, short bottom; hold entry open → close of the 5th session.
+- **L1**: long top only (SPY-hedged); 1 session.
+- **L5**: long top only (SPY-hedged); 5 sessions.
+
+Per-leg net return = side × market-adjusted return − 0.0020. Monthly statistic m_t = mean net
+return of all legs entered in calendar month t (months with < 10 legs dropped).
+**Selection:** on the stage-6 S&P 500 events (2010-01..2026-11), the variant with the largest
+Newey-West t (4 lags) of mean m_t. If that variant's mean is ≤ 0, the line stops here: no holdout test.
+
+### Holdout data
+Stage-10 S&P 400/600 tickers (Wayback snapshot 2024-01-20). Item 2.02 8-Ks 2009-12..2026-11
+re-indexed from EDGAR with accession numbers; text, cleaning and FinBERT scoring with the stage-3
+code; opens/closes from yfinance 2009-11..2026-11. Events where the same ticker and entry date are
+already in the S&P 500 set are dropped. Survivorship: membership is one 2024 snapshot, so
+2010–2023 events come from companies that were still in the indices in 2024.
+
+### Primary hypothesis (one-sided, α = 0.05)
+- **H25**: the selected variant's mean m_t on the holdout is > 0 (NW, 4 lags).
+
+### Secondary (reported; Holm within the family)
+- The other three variants on the holdout.
+- Selected variant: holdout from 2024-01 only (membership-clean); holdout at 20 bps per side;
+  S&P 500 from 2024-06 only.
+- Descriptive: by-year mean per leg, legs per year, and a sleeve simulation (each leg gets 2% of
+  sleeve capital at entry; annual return, volatility, Sharpe, max gross) on both universes.
+
+### Decision rule
+- H25 holds → build a **dry** shadow event book: EDGAR polled before the open (~09:10 ET), FinBERT
+  scores, the would-be orders logged but not sent; own state directory; the paper book is untouched.
+  FinBERT is a small classifier, not a generative LLM, but it is a model-based text signal, so any
+  paper or live trading of it needs the user's explicit approval.
+- Not supported → the FinBERT earnings-release line is closed.
+
 ## Test log
 
 Every test run on this data, including before this document:
