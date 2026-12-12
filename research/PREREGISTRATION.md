@@ -905,3 +905,71 @@ Notes on stage 9:
 Stage 13: `state/experiments/stage13/report.md` (`python -m research.stage13 test`).
 | 2026-12-11 | Rule-cost replay (exploratory, `research/rule_cost.py`) | No rules +3.70%; all rules with the daily limiter (production) +1.68%; absolute ladder alone −11.9% (sold the April 2025 bottom, stays flat without a manual reset); relative ladder alone +3.58%; all rules with the relative ladder +3.25%. Max DD −15.9% in every variant |
 | | **Decision (user, 2026-12-11, paper run day 2)** | Drawdown ladder measured on equity / SPY (`config/strategy.yaml` `drawdown_basis: relative`), same 10% / 15% thresholds; falls back to absolute if SPY is unavailable. No ladder event had occurred in the paper run before the change |
+
+### Stage 14 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-12 | Signals (HPC GPU 0) | 128 Mondays per arm and universe, no NaN. Arm S vs the original signals, median Score correlation: S&P 500 (laptop) 0.916, holdout (HPC GPU 1) 1.000 |
+| 2026-12-11 | Fine-tuning (F) | Validation loss 3.0112 pretrained → 2.4474 at epoch 4 (stopped after epoch 6) |
+| 2026-12-12 | **H23** blend(B) − blend(S), pooled | −0.82% p.a. (t −0.49, p 0.687, Holm 1.000); 500 +0.87%, 400 −2.47%, 600 −0.86% — **not supported** |
+| 2026-12-12 | **H24** blend(F) − blend(S), pooled | −2.28% p.a. (t −1.47, p 0.929, Holm 1.000); negative in all three universes — **not supported** |
+| 2026-12-12 | Secondary: Kronos-only 5-day IC, arm − S | B −0.0142 (t −1.88), F −0.0123 (t −1.54); Holm 1.000 both |
+| | **Decision (stage 14)** | B and F rejected; no shadow book. `FROZEN_SPEC` stays on pretrained Kronos-small. Lower validation loss did not improve the ranking signal |
+
+Stage 14: `state/experiments/stage14/report.md` (`python -m research.stage14 test`).
+
+### Stage 15 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-11 | Selection on the S&P 500 (34,438 events) | LS1 −0.113% (t −2.19), LS5 −0.213% (t −2.37), L1 −0.049% (t −0.92), **L5 +0.050% (t +0.50) selected** |
+| 2026-12-12 | Holdout events | 45,026 from 838 tickers (3,054 S&P 500 overlaps dropped) |
+| 2026-12-12 | **H25** L5 on the holdout | +0.174% net per leg (180 months, 8,922 legs, t +1.71, p 0.044) — **holds** |
+| 2026-12-12 | Secondary (Holm) | LS1 −0.102%, LS5 +0.008%, L1 +0.051%; L5 from 2024-01 +0.220% (t +0.66); L5 at 20 bps per side −0.026% (t −0.25); L5 S&P 500 from 2024-06 −0.062% (t −0.20). All Holm p 1.000 |
+| 2026-12-12 | Sleeve simulation (L5, 2% per leg) | Holdout +1.70% p.a., vol 4.41%, Sharpe 0.39; S&P 500 +0.39% p.a., Sharpe 0.14 |
+| 2026-12-12 | Exploratory, post hoc (not pre-registered) | Holdout L5 by period: 2010–17 +0.284% (t +2.14), 2018–23 +0.016% (t +0.11), 2024–26 +0.220% (t +0.66). Clipping 5-day returns at ±20%: +0.129% (t +1.31, p 0.095). Gross top quintile − all other events: holdout +0.379% (t +3.31), S&P 500 +0.083% (t +0.91). Break-even cost ≈ 19 bps per side |
+| | **Decision (stage 15)** | H25 holds, so the rule allows a **dry** shadow event book. Evidence is marginal: cost-sensitive, weak after 2017, and 2010–2023 events carry survivorship bias. No paper or live trading without the user's explicit approval |
+
+Stage 15: `state/experiments/stage15/report.md` (`python -m research.stage15 test`).
+
+### Stage 16 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-12 | Data | Eight ETFs, no gaps; ^IRX 3 missing sessions (filled forward). 239 months, 2007-01-03..2026-11-30 |
+| 2026-12-12 | **H26** TREND vs BILLS | (a) max drawdown −46.8% vs −46.6%: **fails**; (b) Sharpe 0.657 vs 0.638: passes (difference +0.019, 90% CI −0.015..+0.049, p 0.179) — **rejected** |
+| 2026-12-12 | Return and volatility | TREND +9.67% p.a. at 16.3%; BILLS +9.01% at 15.5%; SPY alone +10.62% at 19.6%, max drawdown −55.2% |
+| 2026-12-12 | Falls, TREND / BILLS | 2008 −46.7% / −46.6%; 2020 −27.6% / −27.4%; 2022 −20.5% / −19.7% |
+| 2026-12-12 | Secondary (descriptive) | TREND − STATIC Sharpe +0.032 (p 0.040). Sleeve alone +4.93% p.a., max drawdown −11.7%, correlation with SPY 0.52. Lookbacks of 6 / 8 / 12 months: max drawdown −46.4% / −46.9% / −46.3%, Sharpe 0.667 / 0.660 / 0.661. The verdict uses the registered 10 months only |
+| 2026-12-12 | Exploratory, after the rejection (`research/kronos_trend_mix.py`): the real Kronos book, 2024-07-01..2026-11-09, mean of 4 starts | Return p.a. / Sharpe / max drawdown: 100% book +20.9% / 1.17 / −17.4%; 80% book + 20% trend +19.1% / 1.20 / −14.9%; 80% book + 20% T-bills +17.5% / 1.17 / −13.9%; SPY +16.0% / 0.96 / −18.8%. Trend had the larger drawdown than T-bills in 4 of 4 starts; Sharpe difference +0.03 (p 0.27–0.40). One market fall only; the verdict is unchanged |
+| 2026-12-12 | Exploratory, same window with the live rules (regime halts, daily relative ladder, daily limiter; production's own functions) | 100% book +19.8% p.a. / Sharpe 1.11 / max drawdown −17.3%; + 20% trend +18.2% / 1.15 / −14.9%; + 20% T-bills +16.6% / 1.11 / −13.8%. Trend's drawdown larger than T-bills' in 4 of 4 starts. The relative ladder halved the book in 3 of 4 starts (Oct 2025–Jan 2026, the book lagging a rising SPY by 11–12%), costing ~0.9 of the ~1.1 points p.a. lost to the rules. With 20% T-bills, account equity / SPY falls 12–14% from its peak in all 4 starts, so a ladder on the whole account would fire: it must be measured on the stock book only |
+| | **Decision (stage 16)** | H26 rejected: no shadow sleeve, paper book unchanged. For smaller drawdowns, the simple tool is a T-bill share |
+
+Stage 16: `state/experiments/stage16/report.md` (`python -m research.stage16 test`).
+
+### Stage 17 log
+
+| Date | Test | Result |
+|---|---|---|
+| 2026-12-12 | Data | French daily market and RF 1927-12-30..2026-10-30; 1,085 sessions without ^GSPC are all pre-1952 Saturdays. Correlation with the S&P 500 price return since 1953: 0.987 |
+| 2026-12-12 | **H27** RULE vs FIXED (69% stocks), 1960–2006 | (a) max drawdown −30.2% vs −34.5%: passes; (b) Sharpe 0.405 vs 0.380: passes (difference +0.024, 90% CI −0.153..+0.224, p 0.420) — **pass, not statistically significant** |
+| 2026-12-12 | Secondary periods, RULE / FIXED / stocks | 2007–2026: +9.88% / +9.03% / +11.03% p.a., Sharpe 0.743 / 0.645 / 0.641, max drawdown −19.9% / −44.1% / −54.6%. 1929–1959: Sharpe 0.604 / 0.398 / 0.398, max drawdown −50.2% / −64.7% / −84.1% |
+| 2026-12-12 | Falls where RULE lost more than FIXED | 1987 (−28.9% vs −23.1%) and 1998 (−20.8% vs −14.4%); smaller loss in the other 11 |
+| 2026-12-12 | Variants beating their FIXED mix on both | 8 of 9 in 1960–2006 (not the 150-day average); 8 of 9 in 2007–2026 (not the 250-day average) |
+| 2026-12-12 | Kronos book 2024-07..2026-10, mean of 4 starts | RULE +13.9% p.a. / Sharpe 0.78 / max drawdown −8.3%; FIXED +20.4% / 1.21 / −16.1%; full book +21.8% / 1.21 / −17.5%; 2 exits |
+| 2026-12-12 | Exploratory, post hoc | Max drawdown is smaller in every split, but the Sharpe gain is not robust: 1960–82 0.269 vs 0.214; 1983–2006 0.521 vs 0.548; 2009-07..2026-10 0.826 vs 0.923; 2007+ with the signal on dividend-adjusted SPY 0.636 vs 0.645 |
+| 2026-12-12 | Rule state today | OUT since the 2026-11-20 check (close 6,910, 6.0% below the average); 2026-12-11 close 7,066, 4.2% below |
+| 2026-12-12 | Forward dry log started (approved by the user) | `scripts/market_exit_log.py`, Saturdays 06:00 New York, append-only `state/market_exit/signals.jsonl`. First entry: week ending 2026-12-11, OUT. Descriptive: no gate is tied to it, and it places no orders |
+| | **Decision (stage 17)** | By the registered rule: a candidate to build and run **dry**. It lowers drawdowns; it has not been shown to improve the return for the risk. No change to the paper book without the user's explicit approval |
+
+Stage 17: `state/experiments/stage17/report.md` (`python -m research.stage17 test`).
+
+### Exploratory runs, 2026-12-12 (not pre-registered; no decision rests on them alone)
+
+| Question | Result |
+|---|---|
+| Which benchmark? Book minus index ETF / equal-weight universe / momentum-only top fifth, pooled over S&P 500/400/600 | +4.0% p.a. (p 0.070) / +4.2% (p 0.062) / +2.8% (p 0.271) |
+| Drawdown ladder on RSP instead of SPY (momentum-only book 2010–2024, 645 overlapping one-year runs; criteria set before running) | Rejected. Healthy strategy halved: SPY 14%, RSP 17%; failing strategy sold off: SPY 68%, RSP 61%. RSP only looked better in 2024–2026. Ladder stays on SPY |
+| S&P 1500 book vs the S&P 500 book, 2024-06..2026-11, arm-S signals, both vs SPY | 5 bps per side: +1.8% vs +3.5% p.a. (difference −1.7%, t −0.64); 10 bps: +1.1% vs +2.9%; 20 bps: −0.1% vs +1.6%. Stage 11's forward test and decision rule are unchanged |
+| Fundamentals data check (standards set first: every year since 2010 with prices for ≥ 95% and published fundamentals for ≥ 90% of S&P 500 members; gaps not mostly failures or buyouts). No returns computed | **Fails as set.** yfinance prices cover 67% of members in 2010, 78% in 2016, 96% in 2024; Alpaca lifts 2016–2024 to 99% (nothing for 2015). SEC XBRL income, equity, assets and shares public by 1 January: 97–99% of members in 2016–2026 (pre-2016 not checked; a few name matches uncertain). Gaps include First Republic and Signature Bank, for which no SEC filings were found. Earlier 2010–2024 results used yfinance prices only and so carry survivorship bias |
