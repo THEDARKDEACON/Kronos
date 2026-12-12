@@ -730,6 +730,55 @@ session's value. First signal 2006-12-29 (DBC's listing in 2006-02 sets the star
 - Passes → a candidate for a **dry** shadow sleeve. Any change to the paper book needs the user's
   explicit approval.
 
+## Stage 17: weekly market exit and buy-back rule (pre-registered 2026-12-12, before the 1926–2006 data was downloaded or any return of the rule computed)
+
+Question from the user: should the whole stock book step aside when the market falls? Stage 16 kept
+80% in stocks throughout, so it did not answer this. Nothing here changes `FROZEN_SPEC` or the paper
+book. Code: `research/stage17.py`.
+
+**Already seen.** The weekly check and the 2% buffer were chosen after counting exits, false alarms and
+exit timing of five schedules on SPY 2007–2026 (no strategy returns). 2007–2026 therefore cannot
+confirm the rule. The primary period ends in 2006.
+
+### Rule (RULE)
+- Check at the last close of each week: S&P 500 index (^GSPC) vs the mean of its last 200 closes.
+- **Sell** everything to T-bills if the close is more than 2% below the average. **Buy back** if it is
+  more than 2% above. In between, keep the current state. The state runs from the first day the
+  average exists, starting invested.
+- Sales trade in full at the close of the next session. Purchases follow the live limiter: half at the
+  next session's close, the rest one session later.
+
+### Benchmark (FIXED)
+A constant stock / T-bill mix, rebalanced monthly, whose stock share is RULE's average stock share over
+the same period. It isolates timing from simply holding less stock.
+
+### Data
+- Returns: Ken French daily factors, market total return (Mkt-RF + RF, dividends included) and RF for
+  T-bills. This is the whole US market, not the S&P 500 or the Kronos book.
+- Signal: ^GSPC daily closes (yfinance). Cost: 5 bps per side on stock trades, both portfolios. Real
+  trading costs before the 1990s were higher. Taxes are ignored.
+
+### Primary hypothesis and pass bar (1960-01..2006-12, net of costs)
+- **H27**: RULE beats FIXED on **both** (a) a smaller maximum drawdown (daily closes) **and** (b) a
+  higher Sharpe ratio (monthly returns in excess of T-bills, × √12).
+- Strength of evidence as in stage 16: paired stationary bootstrap of months (mean block 12, 10,000
+  resamples, seed 16), one-sided p for the Sharpe difference; p < 0.05 = "statistically supported",
+  otherwise a pass is "pass, not statistically significant".
+
+### Secondary (descriptive; cannot change the verdict)
+- The same comparison on 1929–1959 and on 2007 to the end of the data.
+- Buy back at the average without a buffer; buffers of 0%, 1% and 3%; averages of 150 and 250 days;
+  daily checks; the monthly 10-month average; 20 bps per side. Each against its own FIXED mix.
+- Fully invested stocks; exits per year; share of round trips that bought back above the sale price;
+  returns in major falls.
+- The Kronos book, 2024-07..2026-11 (no execution rules, 4 starts), with and without RULE.
+
+### Decision rule
+- Fails (a) or (b) → rejected: no market exit rule; the stock share is the tool for smaller drawdowns.
+- Passes, and 2007+ also passes both → a candidate to build and run **dry**. Passes but 2007+ fails
+  either → "not confirmed on recent data": no build. Any change to the paper book needs the user's
+  explicit approval.
+
 ## Test log
 
 Every test run on this data, including before this document:
