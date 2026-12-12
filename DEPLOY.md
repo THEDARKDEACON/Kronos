@@ -30,16 +30,18 @@ docker compose --profile full up -d       # + dashboard API on 127.0.0.1:8000
 ### Laptop GPU host (systemd user timers)
 
 Kronos needs a GPU for this schedule (~5 min on the laptop RTX 3050 vs ~46 min on CPU
-for the S&P 500). `deploy/systemd/` holds two oneshot services with timers in New York
+for the S&P 500). `deploy/systemd/` holds three oneshot services with timers in New York
 time (daylight saving handled by systemd):
 
 | Timer | When (America/New_York) | What |
 |---|---|---|
 | `kronos-paper.timer` | Mon–Fri 15:30 | Paper book (`KRONOS_MODE` from `.env`); trades only on refresh / de-risk days |
 | `kronos-shadow-sp1500.timer` | Mon–Fri 16:30 | Stage 11 S&P 1500 shadow book, dry run only |
+| `kronos-market-exit.timer` | Sat 06:00 | Stage 17 market exit rule: logs the weekly signal, never trades |
 
-Both force `DATA_VENDOR=yfinance`, share a GPU lock, log to `logs/*_timer.log`, and can wake
-the laptop from suspend. `./scripts/install_timers.sh shadow` enables only the dry shadow book;
+The two books force `DATA_VENDOR=yfinance`, share a GPU lock and can wake the laptop from suspend; the
+market exit log runs at the next wake if its slot was missed. All log to `logs/*_timer.log`.
+`./scripts/install_timers.sh shadow` enables only the dry timers;
 `./scripts/install_timers.sh` also enables the paper book (starts paper trading). Timers run while
 you are logged in; `loginctl enable-linger $USER` lets them run when logged out.
 

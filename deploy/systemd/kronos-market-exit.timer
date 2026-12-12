@@ -1,0 +1,11 @@
+# Saturday, after the week's last close and before the next session the rule would trade in.
+[Unit]
+Description=Kronos market exit rule, Saturdays 06:00 America/New_York
+
+[Timer]
+OnCalendar=Sat 06:00 America/New_York
+# A missed slot runs at the next wake or login; the script catches up missed weeks.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

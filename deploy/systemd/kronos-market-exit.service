@@ -1,0 +1,13 @@
+# Dry weekly log of the stage-17 market exit rule. Places no orders.
+[Unit]
+Description=Kronos market exit rule, dry weekly log
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Downloads/Kronos
+Environment=PYTHONUNBUFFERED=1 PYTHONWARNINGS=ignore
+ExecStart=%h/Downloads/Kronos/.venv/bin/python scripts/market_exit_log.py
+StandardOutput=append:%h/Downloads/Kronos/logs/market_exit_timer.log
+StandardError=append:%h/Downloads/Kronos/logs/market_exit_timer.log
+TimeoutStartSec=900
