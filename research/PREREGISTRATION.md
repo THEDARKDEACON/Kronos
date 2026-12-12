@@ -685,6 +685,51 @@ already in the S&P 500 set are dropped. Survivorship: membership is one 2024 sna
   paper or live trading of it needs the user's explicit approval.
 - Not supported → the FinBERT earnings-release line is closed.
 
+## Stage 16: ETF trend sleeve vs T-bills (pre-registered 2026-12-12, before any stage-16 price was downloaded or metric computed)
+
+Goal set by the user: smaller drawdowns. The stock book is fully invested with beta ~1, so it falls
+with the market. Holding fewer stocks and more T-bills already shrinks drawdowns, so a trend sleeve
+has to beat that. SPY stands in for the stock book, because Kronos cannot be tested fairly before
+2024-06. Nothing here changes `FROZEN_SPEC` or the paper book. Code: `research/stage16.py`.
+
+### Portfolios (rebalanced together, monthly)
+- **TREND**: 80% SPY + 20% trend sleeve.
+- **BILLS** (benchmark): 80% SPY + 20% T-bills.
+
+### Trend sleeve (fixed; no parameter is selected on results)
+- Eight ETFs, 1/8 of the sleeve each: SPY, EFA, EEM (stocks), VNQ (real estate), IEF, TLT
+  (Treasuries), GLD (gold), DBC (commodities).
+- At each month-end close, an ETF is held if its adjusted close is above the mean of its last 10
+  month-end adjusted closes (including the current one); otherwise its share earns the T-bill rate.
+- Trades execute at the close of the next session. Weights drift between rebalances.
+- Cost: 5 bps per side on every ETF trade, including SPY, in all portfolios. T-bill trades are free.
+
+### Data and period
+yfinance auto-adjusted daily closes; T-bill rate = ^IRX / 252 per session, using the previous
+session's value. First signal 2006-12-29 (DBC's listing in 2006-02 sets the start); results
+2007-01..2026-11. All eight ETFs are still listed and were picked today, so the list has some hindsight.
+
+### Primary hypothesis and pass bar (full period, net of costs)
+- **H26**: TREND beats BILLS on **both** (a) a smaller maximum drawdown (daily closes) **and**
+  (b) a higher Sharpe ratio (monthly returns in excess of T-bills, × √12).
+- Strength of evidence, reported next to the verdict: one-sided p for the Sharpe difference from a
+  paired stationary bootstrap of months (mean block 12, 10,000 resamples, seed 16; p = share of
+  resamples with difference ≤ 0). p < 0.05 = "statistically supported"; otherwise a pass is
+  labelled "pass, not statistically significant".
+
+### Secondary (descriptive; cannot change the verdict)
+- **STATIC**: 80% SPY + 20% in the same eight ETFs always held. TREND vs STATIC separates the trend
+  rule from plain diversification.
+- SPY alone; the trend sleeve alone; the sleeve's monthly correlation with SPY.
+- Halves 2007–2016 and 2017–2026; falls 2007-10-09..2009-03-09, 2020-02-19..2020-03-23 and
+  2022-01-03..2022-10-12; calendar years.
+- Lookbacks of 6, 8 and 12 months; cost of 10 bps per side.
+
+### Decision rule
+- Fails (a) or (b) → rejected; if the user wants smaller drawdowns, the simple tool is a T-bill share.
+- Passes → a candidate for a **dry** shadow sleeve. Any change to the paper book needs the user's
+  explicit approval.
+
 ## Test log
 
 Every test run on this data, including before this document:
