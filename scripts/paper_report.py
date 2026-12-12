@@ -23,7 +23,25 @@ sys.path.insert(0, str(ROOT))
 FIRST_FILL = "2026-12-10"
 
 
+def _now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="America/New_York")
+
+
+def _last_closed_session() -> pd.Timestamp:
+    import pandas_market_calendars as mcal
+    now = _now()
+    sched = mcal.get_calendar("NYSE").schedule(start_date=now.date() - pd.Timedelta(days=10), end_date=now.date())
+    return pd.Timestamp(sched.index[sched["market_close"] <= now.tz_convert("UTC")][-1].date())
+
+
 def alpaca_equity(since: str) -> pd.Series:
+    """
+    Closing equity per session from Alpaca's daily history, closed sessions only.
+
+    Never mixed with the account's live equity: the two differ while a position cannot be traded
+    (e.g. a short in an inactive asset), so filling the latest session from
+    live equity showed a false drop. A session Alpaca has not finalised is left out instead.
+    """
     from dotenv import load_dotenv
     load_dotenv(ROOT / ".env")
     h = {"APCA-API-KEY-ID": os.environ["ALPACA_API_KEY"], "APCA-API-SECRET-KEY": os.environ["ALPACA_SECRET_KEY"]}
@@ -33,19 +51,14 @@ def alpaca_equity(since: str) -> pd.Series:
     j = r.json()
     # Daily bars are stamped 20:00 New York time of the session they close
     idx = [pd.Timestamp(t, unit="s", tz="UTC").tz_convert("America/New_York").date() for t in j["timestamp"]]
-    s = pd.Series(j["equity"], index=pd.to_datetime(idx), dtype=float).dropna()
-    s = s[s > 0]
-    # The latest session is missing until Alpaca finalises it: after the close, use live equity
-    import pandas_market_calendars as mcal
-    now = pd.Timestamp.now(tz="America/New_York")
-    sched = mcal.get_calendar("NYSE").schedule(start_date=now.date() - pd.Timedelta(days=7), end_date=now.date())
-    closed = sched[sched["market_close"] <= now.tz_convert("UTC")]
-    if len(closed):
-        last = pd.Timestamp(closed.index[-1].date())
-        if last not in s.index:
-            acct = requests.get("https://paper-api.alpaca.markets/v2/account", headers=h, timeout=30).json()
-            s.loc[last] = float(acct["equity"])
-    return s.sort_index()[lambda x: x.index >= pd.Timestamp(since)]
+    s = pd.Series(j["equity"], index=pd.DatetimeIndex(idx), dtype=float).dropna().sort_index()
+    return s[(s > 0) & (s.index >= pd.Timestamp(since)) & (s.index <= _last_closed_session())]
+
+
+def pending_session(equity: pd.Series) -> pd.Timestamp | None:
+    """The last closed session if Alpaca has not finalised it yet, else None."""
+    last = _last_closed_session()
+    return last if equity.empty or equity.index[-1] < last else None
 
 
 def spy_close(start, end) -> pd.Series:
@@ -62,6 +75,11 @@ def main():
     ap.add_argument("--since", default=FIRST_FILL, help="baseline close (first filled run's session)")
     a = ap.parse_args()
     eq = alpaca_equity(a.since)
+    pending = pending_session(eq)
+    if eq.empty:
+        raise SystemExit(f"No finalised equity since {a.since} yet; try again later")
+    if pending is not None:
+        print(f"Note: Alpaca has not finalised {pending.date()} yet; shown through {eq.index[-1].date()}.\n")
     spy = spy_close(eq.index[0], eq.index[-1]).reindex(eq.index).ffill()
     df = pd.DataFrame({"equity": eq, "spy": spy}).dropna()
     df["book"] = df["equity"] / df["equity"].iloc[0] - 1
